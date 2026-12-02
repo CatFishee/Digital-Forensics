@@ -12,9 +12,11 @@ import numpy as np
 from .base import BaseModule4Detector, compute_suspicion_level, resolve_torch_device
 from .community_vit import CommunityForensicsDetector
 from .forensic_translator import Module4ForensicTranslator
+from .sbi_detector import SBIDetector
 
 # Active Module 4 detectors.
 DETECTOR_REGISTRY: Dict[str, Type[BaseModule4Detector]] = {
+    SBIDetector.detector_id: SBIDetector,
     CommunityForensicsDetector.detector_id: CommunityForensicsDetector,
 }
 

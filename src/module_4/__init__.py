@@ -1,5 +1,7 @@
 from .base import BaseModule4Detector, CropSpec, compute_suspicion_level
+from .community_vit import CommunityForensicsDetector
 from .forensic_translator import Module4ForensicTranslator
+from .sbi_detector import SBIDetector
 from .runner import (
     DETECTOR_REGISTRY,
     get_required_crop_specs,
@@ -19,8 +21,10 @@ from .weight_store import (
 
 __all__ = [
     "BaseModule4Detector",
+    "CommunityForensicsDetector",
     "CropSpec",
     "Module4ForensicTranslator",
+    "SBIDetector",
     "DETECTOR_REGISTRY",
     "MODEL_REGISTRY",
     "compute_suspicion_level",

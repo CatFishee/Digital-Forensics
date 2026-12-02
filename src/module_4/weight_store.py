@@ -48,6 +48,17 @@ MODEL_REGISTRY: Dict[str, ModelWeightSpec] = {
         license_tag="CC-BY-NC-4.0",
         source_note="DeepfakeBench F3Net (FAD branch, FaceForensics++ c23)",
     ),
+    "sbi": ModelWeightSpec(
+        model_id="sbi",
+        filename="sbi_ffraw.tar",
+        urls=(
+            "https://drive.usercontent.google.com/download?id=12sLyqBp0VFwdpA-oZLdIOkOTkz_ZnIhV&export=download&confirm=t",
+        ),
+        sha256="e477fc1789f8c1d2147cffe86a47eb37a24adedae10b106b7d47c1eeb73777e2",
+        sha256_prefix="e477fc1789f8c1d2",
+        license_tag="Research-Only (SelfBlendedImages)",
+        source_note="Official Self-Blended Images EfficientNet-B4 (CVPR 2022, FF-raw, 380x380)",
+    ),
     "commfor": ModelWeightSpec(
         model_id="commfor",
         filename="config.json",

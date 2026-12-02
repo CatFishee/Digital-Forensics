@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 class Module4ForensicTranslator:
     """
     Plain-English Forensic Translator for Module 4 (Deep Learning & Grad-CAM XAI).
-    Currently tailored for Community Forensics ViT-S/16 (`commfor`).
+    Supports specialist detectors (`sbi`, `commfor`, and extensible face/scene models).
     """
 
     @staticmethod
@@ -22,21 +22,37 @@ class Module4ForensicTranslator:
     def _pct(score: float) -> str:
         return f"{float(score) * 100:.0f}%"
 
+    @staticmethod
+    def _format_view_size(peak_face: Dict[str, Any], default_label: str = "input") -> str:
+        inp_sz = peak_face.get("input_size")
+        if isinstance(inp_sz, (list, tuple)) and len(inp_sz) >= 2:
+            return f"{int(inp_sz[0])}x{int(inp_sz[1])}"
+        return default_label
+
     def interpret_detector_frame(
         self, detector_id: str, display_name: str, frame_rec: Dict[str, Any]
     ) -> Dict[str, Any]:
         if not frame_rec.get("evaluated"):
+            no_input_msg = (
+                f"Not Evaluated — {display_name} found no detectable face in this frame."
+                if detector_id == "sbi"
+                else f"Not Evaluated — {display_name} had no valid frame input."
+            )
             return {
-                "headline": f"Not Evaluated — {display_name} had no valid frame input.",
+                "headline": no_input_msg,
                 "severity": "low",
                 "findings": [
                     {
                         "title": "No Input Available",
                         "severity": "info",
-                        "detail": "No valid frame or face region from Module 2 could be evaluated.",
+                        "detail": (
+                            "Face-swap seam inspection requires at least one detected face crop from Module 2."
+                            if detector_id == "sbi"
+                            else "No valid frame or face region from Module 2 could be evaluated."
+                        ),
                     }
                 ],
-                "user_guidance": "Inspect a valid frame from Module 2.",
+                "user_guidance": "Inspect a frame containing a clear, unobstructed face from Module 2.",
             }
 
         score = float(frame_rec.get("fake_probability") or 0.0)
@@ -46,25 +62,66 @@ class Module4ForensicTranslator:
         faces = frame_rec.get("faces", []) or []
         peak_gid = frame_rec.get("peak_face_id") or "Full Frame"
 
-        if sev == "high":
-            headline = (
-                f"{level} ({pct}) — {display_name} strongly flagged synthetic AI generation "
-                f"patterns on {peak_gid}."
-            )
-        elif sev == "medium":
-            headline = (
-                f"{level} ({pct}) — {display_name} detected moderate AI-synthesis cues on {peak_gid}. "
-                "Inspect the Grad-CAM heatmap and cross-check with Module 3."
-            )
+        if detector_id == "sbi":
+            if sev == "high":
+                headline = (
+                    f"{level} ({pct}) — {display_name} detected strong face-swap blending seam "
+                    f"signatures on {peak_gid}."
+                )
+            elif sev == "medium":
+                headline = (
+                    f"{level} ({pct}) — {display_name} flagged moderate face-blending anomalies on {peak_gid}. "
+                    "Inspect the Grad-CAM heatmap along the jawline/cheeks and cross-check with Module 3."
+                )
+            else:
+                headline = (
+                    f"{level} ({pct}) — {display_name} found natural facial boundary continuity on {peak_gid} "
+                    "(no face-swap blending seam detected)."
+                )
         else:
-            headline = (
-                f"{level} ({pct}) — {display_name} found the frame patterns consistent with real media."
-            )
+            if sev == "high":
+                headline = (
+                    f"{level} ({pct}) — {display_name} strongly flagged synthetic AI generation "
+                    f"patterns on {peak_gid}."
+                )
+            elif sev == "medium":
+                headline = (
+                    f"{level} ({pct}) — {display_name} detected moderate AI-synthesis cues on {peak_gid}. "
+                    "Inspect the Grad-CAM heatmap and cross-check with Module 3."
+                )
+            else:
+                headline = (
+                    f"{level} ({pct}) — {display_name} found the frame patterns consistent with real media."
+                )
 
         findings: List[Dict[str, str]] = []
 
-        # 1. Lập luận riêng cho Community Forensics ViT-S/16 (commfor)
-        if detector_id == "commfor":
+        # 1. Lập luận riêng theo từng mô hình chuyên biệt
+        if detector_id == "sbi":
+            if sev in {"high", "medium"}:
+                findings.append(
+                    {
+                        "title": "Face-Swap Blending Seam Check (SBI EfficientNet-B4)",
+                        "severity": "alert" if sev == "high" else "warning",
+                        "detail": (
+                            "Evaluates an unrotated 1.3x raw bounding-box crop (380x380) to expose composite "
+                            "mask boundaries, skin-color/lighting transfer mismatches, and warp-interpolation "
+                            "transitions between an inserted face core and the surrounding head/neck."
+                        ),
+                    }
+                )
+            else:
+                findings.append(
+                    {
+                        "title": "Face-Swap Blending Seam Check (SBI EfficientNet-B4)",
+                        "severity": "ok",
+                        "detail": (
+                            "Inspected the unrotated 380x380 1.3x face crop without finding mask-blending seams, "
+                            "color-transfer steps, or geometric warp mismatches across the jawline, cheeks, or brow."
+                        ),
+                    }
+                )
+        elif detector_id == "commfor":
             if sev in {"high", "medium"}:
                 findings.append(
                     {
@@ -95,24 +152,36 @@ class Module4ForensicTranslator:
             p_real = float(peak_face.get("real_probability", 1.0 - p_fake))
             logits = peak_face.get("logits") or {}
             fake_logit = logits.get("fake")
+            view_sz = self._format_view_size(
+                peak_face,
+                default_label="380x380" if detector_id == "sbi" else "384x384",
+            )
 
             if p_fake >= 0.85:
                 margin_detail = (
                     f"Model confidence is decisive: P(Fake) = {p_fake * 100:.1f}% vs. P(Real) = {p_real * 100:.1f}%"
                     + (f" (raw fake logit: {float(fake_logit):+.2f})." if fake_logit is not None else ".")
-                    + " Strong generative indicators outweigh natural camera noise."
+                    + (
+                        " Distinct blending-boundary cues strongly outweigh natural facial transitions."
+                        if detector_id == "sbi"
+                        else " Strong generative indicators outweigh natural camera noise."
+                    )
                 )
                 margin_sev = "alert"
             elif p_fake >= 0.65:
                 margin_detail = (
                     f"Model leans noticeably toward FAKE (P(Fake) = {p_fake * 100:.1f}% vs. P(Real) = {p_real * 100:.1f}%). "
-                    "Verify whether Grad-CAM hotspots match unnatural skin, hair, or background details."
+                    + (
+                        "Check whether Grad-CAM hotspots trace the jawline, cheek perimeter, or nose/eye splice boundary."
+                        if detector_id == "sbi"
+                        else "Verify whether Grad-CAM hotspots match unnatural skin, hair, or background details."
+                    )
                 )
                 margin_sev = "warning"
             elif p_fake >= 0.35:
                 margin_detail = (
                     f"Borderline confidence (P(Fake) = {p_fake * 100:.1f}% vs. P(Real) = {p_real * 100:.1f}%). "
-                    "Heavy social-media compression or low resolution can push scores into this gray zone."
+                    "Heavy social-media compression, motion blur, or harsh lighting shadows can push scores into this gray zone."
                 )
                 margin_sev = "warning"
             elif p_fake <= 0.15:
@@ -124,7 +193,7 @@ class Module4ForensicTranslator:
             else:
                 margin_detail = (
                     f"Model leans toward REAL (P(Real) = {p_real * 100:.1f}% vs. P(Fake) = {p_fake * 100:.1f}%), "
-                    "with minor low-level anomalies below the manipulation threshold."
+                    "with minor low-level anomalies remaining below the manipulation threshold."
                 )
                 margin_sev = "info"
 
@@ -141,24 +210,35 @@ class Module4ForensicTranslator:
             max_act = float(xai.get("max_activation", 0.0))
             mean_act = float(xai.get("mean_activation", 0.0))
             high_area = float(xai.get("high_activation_area_ratio", 0.0))
+            seam_ratio = float(xai.get("seam_focus_ratio", 0.0))
 
             if max_act > 0.0:
                 if sev in {"high", "medium"}:
-                    if high_area >= 0.20:
+                    if detector_id == "sbi":
+                        seam_clause = (
+                            f" Perimeter-to-core focus ratio is {seam_ratio:.2f}x, emphasizing outer face-blending borders."
+                            if seam_ratio >= 1.10
+                            else " Attention concentrates on internal facial features (eyes, nose bridge, or mouth warp)."
+                        )
                         area_note = (
-                            f"Suspect activations span broadly ({high_area * 100:.1f}% of the 384x384 view at >60% intensity, "
+                            f"Grad-CAM localized high-activation zones across {high_area * 100:.1f}% of the {view_sz} face crop "
+                            f"at >60% intensity (peak: {max_act:.2f}, mean: {mean_act:.2f}).{seam_clause}"
+                        )
+                    elif high_area >= 0.20:
+                        area_note = (
+                            f"Suspect activations span broadly ({high_area * 100:.1f}% of the {view_sz} view at >60% intensity, "
                             f"mean: {mean_act:.2f}, peak: {max_act:.2f}), pointing to pervasive synthetic textures across the scene."
                         )
                     else:
                         area_note = (
-                            f"Grad-CAM pinpointed concentrated high-activation hotspots ({high_area * 100:.1f}% of the view at >60% intensity, "
+                            f"Grad-CAM pinpointed concentrated high-activation hotspots ({high_area * 100:.1f}% of the {view_sz} view at >60% intensity, "
                             f"peak: {max_act:.2f}, mean: {mean_act:.2f}). Inspect the warm yellow/red regions (e.g., eyes, hairlines, or textured edges)."
                         )
                     xai_sev = "warning"
                 else:
                     area_note = (
-                        f"Activation remains diffuse relative to the FAKE class "
-                        f"(mean: {mean_act:.2f}, >60% area: {high_area * 100:.1f}%), consistent with natural pixel structure."
+                        f"Activation relative to the FAKE class remains low-risk "
+                        f"(mean: {mean_act:.2f}, >60% area: {high_area * 100:.1f}%), consistent with authentic pixel continuity."
                     )
                     xai_sev = "ok"
 
@@ -195,17 +275,24 @@ class Module4ForensicTranslator:
             ]
             findings.append(
                 {
-                    "title": "Per-Region AI Scores",
+                    "title": "Per-Face AI Scores" if detector_id == "sbi" else "Per-Region AI Scores",
                     "severity": "info",
                     "detail": ", ".join(parts),
                 }
             )
 
-        guidance = (
-            "How to read Community Forensics Grad-CAM: Warm yellow/red zones across the 384x384 full frame "
-            "highlight where global AI synthesis traces (skin smoothness, hair edges, or background artifacts) "
-            "pushed the model toward FAKE. Compare these hotspots with Module 3's Pixel Grain and 2D-FFT results."
-        )
+        if detector_id == "sbi":
+            guidance = (
+                "How to read SBI Grad-CAM: Warm yellow/red zones on the unrotated 380x380 face crop highlight "
+                "where face-swap blending seams, skin-tone mismatches, or landmark warp boundaries pushed the model "
+                "toward FAKE. Cross-check these hotspots with Module 3's Face Border & Color and Video Flicker tabs."
+            )
+        else:
+            guidance = (
+                "How to read Community Forensics Grad-CAM: Warm yellow/red zones across the 384x384 full frame "
+                "highlight where global AI synthesis traces (skin smoothness, hair edges, or background artifacts) "
+                "pushed the model toward FAKE. Compare these hotspots with Module 3's Pixel Grain and 2D-FFT results."
+            )
 
         return {
             "headline": headline,
@@ -300,6 +387,24 @@ class Module4ForensicTranslator:
                         f"Evaluated using {ds.get('display_name', only_id.upper())} "
                         f"({ds.get('paradigm', 'Deep Learning Forensics')})."
                     ),
+                }
+            )
+        elif len(detectors_active) > 1:
+            model_parts = []
+            for d_id in detectors_active:
+                ds = det_summaries.get(d_id, {})
+                d_name = ds.get("display_name", d_id.upper())
+                d_score = float(
+                    ds.get("mean_fake_probability", 0.0)
+                    if len(frames) > 1
+                    else ds.get("max_fake_probability", 0.0)
+                )
+                model_parts.append(f"{d_name} ({self._pct(d_score)})")
+            findings.append(
+                {
+                    "title": "Active Forensic Models",
+                    "severity": "info",
+                    "detail": "Evaluated using " + ", ".join(model_parts) + ".",
                 }
             )
 
