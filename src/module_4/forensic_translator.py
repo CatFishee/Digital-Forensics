@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 class Module4ForensicTranslator:
     """
     Plain-English Forensic Translator for Module 4 (Deep Learning & Grad-CAM XAI).
-    Supports specialist detectors (`sbi`, `commfor`, and extensible face/scene models).
+    Supports specialist detectors (`sbi`, `commfor`, `audio_spoof`, and extensible models).
     """
 
     @staticmethod
@@ -29,9 +29,127 @@ class Module4ForensicTranslator:
             return f"{int(inp_sz[0])}x{int(inp_sz[1])}"
         return default_label
 
+    def _interpret_audio_spoof_frame(
+        self, display_name: str, frame_rec: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        if not frame_rec.get("evaluated"):
+            na_reason = frame_rec.get("not_applicable_reason") or (
+                "Not Applicable — No active speech audio stream was available in this media."
+            )
+            return {
+                "headline": na_reason,
+                "severity": "low",
+                "findings": [
+                    {
+                        "title": "Speech Anti-Spoofing Status",
+                        "severity": "info",
+                        "detail": (
+                            f"{display_name} requires a video containing audible speech. "
+                            "Static images, videos without an audio track, and silent clips are excluded "
+                            "cleanly so they do not skew visual deepfake scores."
+                        ),
+                    }
+                ],
+                "user_guidance": "Upload a video with audible speech to run Wav2Vec 2.0 voice anti-spoofing and lip-activity checks.",
+            }
+
+        score = float(frame_rec.get("fake_probability") or 0.0)
+        sev = str(frame_rec.get("suspicion_level", "low")).lower()
+        pct = self._pct(score)
+        level = self._friendly_level(sev)
+        seg = frame_rec.get("matched_segment") or {}
+        audio_m = frame_rec.get("audio_metrics") or {}
+        lip = frame_rec.get("lip_sync") or {}
+
+        seg_tag = frame_rec.get("peak_face_id") or "Active Speech Segment"
+        if sev == "high":
+            headline = (
+                f"{level} ({pct}) — {display_name} detected strong synthetic/cloned speech "
+                f"signatures in {seg_tag}."
+            )
+        elif sev == "medium":
+            headline = (
+                f"{level} ({pct}) — {display_name} flagged moderate voice-synthesis or codec "
+                f"anomalies in {seg_tag}."
+            )
+        else:
+            headline = (
+                f"{level} ({pct}) — {display_name} found vocal acoustic patterns in {seg_tag} "
+                "consistent with bona-fide human speech."
+            )
+
+        findings: List[Dict[str, str]] = []
+        n_eval = int(audio_m.get("segments_evaluated", 1) or 1)
+        n_tot = int(audio_m.get("segments_total", n_eval) or n_eval)
+        mean_a = float(audio_m.get("mean_audio_fake_probability", score))
+        max_a = float(audio_m.get("max_audio_fake_probability", score))
+        dur_s = float(audio_m.get("duration_sec", seg.get("duration_sec", 0.0)) or 0.0)
+
+        findings.append(
+            {
+                "title": "Wav2Vec 2.0 XLS-R + Spectra-AASIST3 Speech Anti-Spoofing",
+                "severity": "alert" if sev == "high" else ("warning" if sev == "medium" else "ok"),
+                "detail": (
+                    f"Analyzed {n_eval}/{n_tot} evenly spaced 16 kHz speech segment(s) across {dur_s:.1f}s "
+                    f"(track average: {self._pct(mean_a)}, peak segment: {self._pct(max_a)}). "
+                    "Combines 0.97 high-frequency pre-emphasis with Wav2Vec2-XLS-R-300M and Spectro-Temporal Graph "
+                    "Attention (AASIST3) to catch neural vocoder, TTS, and diffusion speech artifacts."
+                ),
+            }
+        )
+
+        p_real = float(frame_rec.get("real_probability", 1.0 - score))
+        logits = seg.get("logits") or {}
+        fake_logit = logits.get("fake")
+        findings.append(
+            {
+                "title": "Segment Confidence & Logit Margin",
+                "severity": "alert" if score >= 0.65 else ("warning" if score >= 0.35 else "ok"),
+                "detail": (
+                    f"At {seg_tag}: P(Fake Speech) = {score * 100:.1f}% vs. P(Bona-fide) = {p_real * 100:.1f}%"
+                    + (f" (raw spoof logit: {float(fake_logit):+.2f})." if fake_logit is not None else ".")
+                ),
+            }
+        )
+
+        if lip.get("applicable"):
+            is_mismatch = bool(lip.get("mismatch_warning"))
+            findings.append(
+                {
+                    "title": "Auxiliary Lip-Activity vs. Speech Energy Check",
+                    "severity": "warning" if is_mismatch else "ok",
+                    "detail": str(lip.get("detail") or "Compared 5-frame burst mouth motion against local 16 kHz speech energy."),
+                }
+            )
+        elif lip:
+            findings.append(
+                {
+                    "title": "Auxiliary Lip-Activity vs. Speech Energy Check",
+                    "severity": "info",
+                    "detail": str(
+                        lip.get("detail")
+                        or "No continuously tracked face burst at this timestamp for mouth-motion comparison."
+                    ),
+                }
+            )
+
+        guidance = (
+            "How to read the Audio & Lip-Sync Timeline: The top chart plots Wav2Vec 2.0 P(Fake Speech) across up to "
+            "6 evenly spaced 5s segments (Red >= 65%, Yellow 35-65%, Green < 35%). The bottom chart compares 16 kHz "
+            "Speech Energy (blue curve) against Module 2 Burst Lip-Activity markers at each sampled frame."
+        )
+        return {
+            "headline": headline,
+            "severity": sev,
+            "findings": findings,
+            "user_guidance": guidance,
+        }
+
     def interpret_detector_frame(
         self, detector_id: str, display_name: str, frame_rec: Dict[str, Any]
     ) -> Dict[str, Any]:
+        if detector_id == "audio_spoof":
+            return self._interpret_audio_spoof_frame(display_name, frame_rec)
         if not frame_rec.get("evaluated"):
             no_input_msg = (
                 f"Not Evaluated — {display_name} found no detectable face in this frame."
@@ -379,14 +497,19 @@ class Module4ForensicTranslator:
         if len(detectors_active) == 1:
             only_id = detectors_active[0]
             ds = det_summaries.get(only_id, {})
+            if ds.get("applicable") is False:
+                na_note = ds.get("na_badge") or "Not Applicable"
+                det_detail = f"{ds.get('display_name', only_id.upper())}: {na_note}."
+            else:
+                det_detail = (
+                    f"Evaluated using {ds.get('display_name', only_id.upper())} "
+                    f"({ds.get('paradigm', 'Deep Learning Forensics')})."
+                )
             findings.append(
                 {
                     "title": "Active Forensic Model",
                     "severity": "info",
-                    "detail": (
-                        f"Evaluated using {ds.get('display_name', only_id.upper())} "
-                        f"({ds.get('paradigm', 'Deep Learning Forensics')})."
-                    ),
+                    "detail": det_detail,
                 }
             )
         elif len(detectors_active) > 1:
@@ -394,6 +517,9 @@ class Module4ForensicTranslator:
             for d_id in detectors_active:
                 ds = det_summaries.get(d_id, {})
                 d_name = ds.get("display_name", d_id.upper())
+                if ds.get("applicable") is False:
+                    model_parts.append(f"{d_name} ({ds.get('na_badge') or 'N/A'})")
+                    continue
                 d_score = float(
                     ds.get("mean_fake_probability", 0.0)
                     if len(frames) > 1

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
 import numpy as np
 
+from .audio_spoof_detector import AudioSpoofDetector
 from .base import BaseModule4Detector, compute_suspicion_level, resolve_torch_device
 from .community_vit import CommunityForensicsDetector
 from .forensic_translator import Module4ForensicTranslator
@@ -18,6 +19,7 @@ from .sbi_detector import SBIDetector
 DETECTOR_REGISTRY: Dict[str, Type[BaseModule4Detector]] = {
     SBIDetector.detector_id: SBIDetector,
     CommunityForensicsDetector.detector_id: CommunityForensicsDetector,
+    AudioSpoofDetector.detector_id: AudioSpoofDetector,
 }
 
 

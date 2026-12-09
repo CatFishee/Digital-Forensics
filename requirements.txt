@@ -17,6 +17,7 @@ requests>=2.31.0
 PyExifTool==0.5.6
 pyjpegio>=0.2.0
 ffmpeg-python==0.2.0
+imageio-ffmpeg>=0.5.1
 
 # --- Module 2: Face Localization & Affine Alignment ---
 # Dùng >=4.11.0 để tương thích hoàn toàn với NumPy 2.x (tránh lỗi _ARRAY_API)

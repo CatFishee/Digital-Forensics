@@ -66,6 +66,14 @@ MODEL_REGISTRY: Dict[str, ModelWeightSpec] = {
         license_tag="Apache-2.0 / Research",
         source_note="Community Forensics ViT-S/16 (CVPR 2025, 384x384 whole-frame AI detector)",
     ),
+    "audio_spoof": ModelWeightSpec(
+        model_id="audio_spoof",
+        filename="config.json",
+        hf_repo_id="lab260/Spectra-AASIST3",
+        hf_allow_patterns=("config.json", "model.safetensors", "README.md"),
+        license_tag="Apache-2.0",
+        source_note="Wav2Vec 2.0 XLS-R-300M + Spectra-AASIST3 Graph Attention (Apache-2.0, ASVspoof/In-The-Wild/MLAAD)",
+    ),
 }
 
 

@@ -1,3 +1,4 @@
+from .audio_spoof_detector import AudioSpoofDetector
 from .base import BaseModule4Detector, CropSpec, compute_suspicion_level
 from .community_vit import CommunityForensicsDetector
 from .forensic_translator import Module4ForensicTranslator
@@ -20,6 +21,7 @@ from .weight_store import (
 )
 
 __all__ = [
+    "AudioSpoofDetector",
     "BaseModule4Detector",
     "CommunityForensicsDetector",
     "CropSpec",

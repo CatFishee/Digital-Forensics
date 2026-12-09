@@ -605,13 +605,16 @@ def _render_m4_frame_status_box(
     pills = []
     for det_id, det_frame in (frame_m4.get("detectors") or {}).items():
         short_name = det_summaries.get(det_id, {}).get("display_name", det_id.upper())
+        na_label = det_frame.get("na_badge") or (
+            "No Audio" if det_id == "audio_spoof" else "No Face"
+        )
         pills.append(
             _make_pill_html(
                 short_name,
                 bool(det_frame.get("evaluated")),
                 det_frame.get("suspicion_level", "low"),
                 float(det_frame.get("fake_probability") or 0.0),
-                na_text="No Face",
+                na_text=na_label,
             )
         )
 
@@ -1216,10 +1219,102 @@ def _render_module4_detector_frame(
     det_frame: dict,
     det_translation: dict | None,
 ) -> None:
-    """Render one Module 4 detector's per-face model-native crop + Grad-CAM overlay + verdict."""
+    """Render one Module 4 detector's per-face model-native crop + Grad-CAM overlay (or Audio Timeline) + verdict."""
     display_name = det_summary.get("display_name", det_id.upper())
     default_sz = det_summary.get("input_size", FIXED_ALIGNED_FACE_SIZE)
     st.markdown(f"##### 🧠 {display_name}")
+
+    if det_id == "audio_spoof":
+        if not det_frame.get("evaluated"):
+            st.info(
+                det_frame.get("not_applicable_reason")
+                or "Not Applicable — Static image or silent video has no active speech stream."
+            )
+            _render_verdict_and_details(det_translation, verdict_title=f"{display_name} Verdict")
+            return
+
+        f_prob = float(det_frame.get("fake_probability") or 0.0)
+        r_prob = float(det_frame.get("real_probability", 1.0 - f_prob))
+        f_sev = str(det_frame.get("suspicion_level", "low"))
+        f_label, f_icon, _ = _suspicion_display(f_sev, f_prob)
+        seg_tag = det_frame.get("peak_face_id") or "Speech Segment"
+        lip = det_frame.get("lip_sync") or {}
+        audio_m = det_frame.get("audio_metrics") or {}
+        tl_path = det_frame.get("timeline_plot_path") or det_summary.get("timeline_plot_path")
+
+        with st.container(border=True):
+            lip_badge = ""
+            if lip.get("applicable"):
+                lip_badge = (
+                    " | Lip-Sync: `⚠️ MISMATCH WARNING`"
+                    if lip.get("mismatch_warning")
+                    else " | Lip-Sync: `✅ CONSISTENT`"
+                )
+            st.markdown(
+                f"**{seg_tag}** — Fake Speech Probability: {f_icon} `{f_label}`{lip_badge}"
+            )
+            c_plot, c_metrics = st.columns([1.85, 1.05])
+            with c_plot:
+                if tl_path and os.path.exists(tl_path):
+                    st.image(
+                        tl_path,
+                        caption="Speech Anti-Spoofing (5s Segments) & Burst Lip-Activity Timeline",
+                        use_container_width=True,
+                    )
+                else:
+                    st.caption("Timeline plot unavailable.")
+            with c_metrics:
+                st.metric("P(Fake Speech)", f"{f_prob * 100:.1f}%")
+                st.metric("P(Bona-fide Speech)", f"{r_prob * 100:.1f}%")
+                if lip.get("applicable") and lip.get("lip_activity_score") is not None:
+                    st.caption(
+                        f"**Frame Timestamp:** `{lip.get('anchor_time_sec', 0.0):.2f}s` "
+                        f"(`{lip.get('tracked_face_id', 'Face')}`)\n\n"
+                        f"**Speech Energy:** `{float(lip.get('speech_energy_norm', 0.0)) * 100:.0f}%` • "
+                        f"**Burst Lip Motion:** `{float(lip.get('lip_activity_score', 0.0)) * 100:.0f}%`"
+                    )
+                else:
+                    st.caption(
+                        f"**Frame Timestamp:** `{lip.get('anchor_time_sec', 0.0):.2f}s` • "
+                        "Lip-Activity: `N/A (No tracked face burst)`"
+                    )
+
+        st.write("")
+        _render_verdict_and_details(
+            det_translation,
+            verdict_title=f"{display_name} Verdict",
+            expander_label="📖 Why did it say this? (Simple explanation)",
+        )
+
+        with st.expander("📊 Technical Audio Anti-Spoofing & Lip-Sync Metrics (For Experts)", expanded=False):
+            segs = audio_m.get("segments") or []
+            if segs:
+                seg_rows = {
+                    "Segment": [],
+                    "Window (s)": [],
+                    "Status": [],
+                    "RMS Energy": [],
+                    "P(Bona-fide)": [],
+                    "P(Fake Speech)": [],
+                    "Logit (Real / Fake)": [],
+                }
+                for s in segs:
+                    lg = s.get("logits") or {}
+                    seg_rows["Segment"].append(f"#{s.get('segment_id')}")
+                    seg_rows["Window (s)"].append(f"{s.get('start_sec'):.2f}s – {s.get('end_sec'):.2f}s")
+                    seg_rows["Status"].append("Evaluated" if s.get("evaluated") else "Silent (Skipped)")
+                    seg_rows["RMS Energy"].append(f"{float(s.get('rms_energy', 0.0)):.4f}")
+                    seg_rows["P(Bona-fide)"].append(
+                        f"{float(s['real_probability']):.4f}" if s.get("real_probability") is not None else "N/A"
+                    )
+                    seg_rows["P(Fake Speech)"].append(
+                        f"{float(s['fake_probability']):.4f}" if s.get("fake_probability") is not None else "N/A"
+                    )
+                    seg_rows["Logit (Real / Fake)"].append(
+                        f"{lg.get('real', 'N/A')} / {lg.get('fake', 'N/A')}" if lg else "N/A"
+                    )
+                st.table(seg_rows)
+        return
 
     if not det_frame.get("evaluated"):
         st.info("No face was detected in this frame to evaluate.")
@@ -2210,13 +2305,21 @@ if uploaded_file is not None:
                         )
                         for idx_d, det_id in enumerate(det_exec):
                             ds = det_sums[det_id]
-                            _render_m3_kpi(
-                                kpi_cols[1 + idx_d],
-                                ds.get("display_name", det_id.upper()),
-                                float(ds["mean_fake_probability"]),
-                                float(ds["max_fake_probability"]),
-                                is_multi_m4,
-                            )
+                            if ds.get("applicable") is False:
+                                kpi_cols[1 + idx_d].metric(
+                                    ds.get("display_name", det_id.upper()),
+                                    ds.get("na_badge") or "N/A",
+                                    delta="Not Applicable",
+                                    delta_color="off",
+                                )
+                            else:
+                                _render_m3_kpi(
+                                    kpi_cols[1 + idx_d],
+                                    ds.get("display_name", det_id.upper()),
+                                    float(ds["mean_fake_probability"]),
+                                    float(ds["max_fake_probability"]),
+                                    is_multi_m4,
+                                )
 
                         if m4_frames:
                             st.markdown("---")
