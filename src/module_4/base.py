@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import ctypes
 from dataclasses import dataclass
 import gc
 from pathlib import Path
+import sys
 from typing import Any, Dict, Optional, Tuple
 
 import torch
@@ -24,6 +26,19 @@ def resolve_torch_device(device: str = "auto") -> torch.device:
     if device == "auto":
         return torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     return torch.device(device)
+
+
+def release_process_memory() -> None:
+    """Force Python GC, CUDA cache release, and Linux glibc heap trim."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim(0)
+        except Exception:
+            pass
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 @dataclass(frozen=True)
@@ -165,8 +180,6 @@ class BaseModule4Detector(ABC):
         """
 
     def unload(self) -> None:
-        """Release model memory and GPU cache for Sequential Lazy-Loading."""
+        """Release model memory, OS heap pages, and GPU cache for Sequential Lazy-Loading."""
         self._is_loaded = False
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        release_process_memory()

@@ -6,7 +6,7 @@ from typing import Any, Dict, List
 class Module4ForensicTranslator:
     """
     Plain-English Forensic Translator for Module 4 (Deep Learning & Grad-CAM XAI).
-    Supports specialist detectors (`sbi`, `commfor`, `audio_spoof`, and extensible models).
+    Supports specialist detectors (`gend`, `sbi`, `commfor`, `audio_spoof`, and extensible models).
     """
 
     @staticmethod
@@ -153,8 +153,17 @@ class Module4ForensicTranslator:
         if not frame_rec.get("evaluated"):
             no_input_msg = (
                 f"Not Evaluated — {display_name} found no detectable face in this frame."
-                if detector_id == "sbi"
+                if detector_id in {"sbi", "gend"}
                 else f"Not Evaluated — {display_name} had no valid frame input."
+            )
+            no_input_detail = (
+                "Face-swap seam inspection requires at least one detected face crop from Module 2."
+                if detector_id == "sbi"
+                else (
+                    "Face manipulation inspection requires at least one detected face crop from Module 2."
+                    if detector_id == "gend"
+                    else "No valid frame or face region from Module 2 could be evaluated."
+                )
             )
             return {
                 "headline": no_input_msg,
@@ -163,11 +172,7 @@ class Module4ForensicTranslator:
                     {
                         "title": "No Input Available",
                         "severity": "info",
-                        "detail": (
-                            "Face-swap seam inspection requires at least one detected face crop from Module 2."
-                            if detector_id == "sbi"
-                            else "No valid frame or face region from Module 2 could be evaluated."
-                        ),
+                        "detail": no_input_detail,
                     }
                 ],
                 "user_guidance": "Inspect a frame containing a clear, unobstructed face from Module 2.",
@@ -180,7 +185,23 @@ class Module4ForensicTranslator:
         faces = frame_rec.get("faces", []) or []
         peak_gid = frame_rec.get("peak_face_id") or "Full Frame"
 
-        if detector_id == "sbi":
+        if detector_id == "gend":
+            if sev == "high":
+                headline = (
+                    f"{level} ({pct}) — {display_name} detected strong face manipulation or "
+                    f"synthetic facial cues on {peak_gid}."
+                )
+            elif sev == "medium":
+                headline = (
+                    f"{level} ({pct}) — {display_name} flagged moderate facial manipulation cues on {peak_gid}. "
+                    "Inspect the Grad-CAM heatmap and cross-check with Module 3."
+                )
+            else:
+                headline = (
+                    f"{level} ({pct}) — {display_name} found facial features on {peak_gid} "
+                    "consistent with authentic imagery."
+                )
+        elif detector_id == "sbi":
             if sev == "high":
                 headline = (
                     f"{level} ({pct}) — {display_name} detected strong face-swap blending seam "
@@ -214,8 +235,32 @@ class Module4ForensicTranslator:
 
         findings: List[Dict[str, str]] = []
 
-        # 1. Lập luận riêng theo từng mô hình chuyên biệt
-        if detector_id == "sbi":
+        # 1. Model-specific forensic check summary
+        if detector_id == "gend":
+            if sev in {"high", "medium"}:
+                findings.append(
+                    {
+                        "title": "Generalizable Face Manipulation Check (GenD CLIP ViT-L/14)",
+                        "severity": "alert" if sev == "high" else "warning",
+                        "detail": (
+                            "Evaluates a 224x224 upright-aligned 1.3x face crop via L2-normalized CLIP ViT-L/14 "
+                            "visual representations to detect unseen deepfake generators, face swaps, and "
+                            "localized partial facial edits (eyes, nose, mouth, or skin patches)."
+                        ),
+                    }
+                )
+            else:
+                findings.append(
+                    {
+                        "title": "Generalizable Face Manipulation Check (GenD CLIP ViT-L/14)",
+                        "severity": "ok",
+                        "detail": (
+                            "Evaluated the 224x224 upright-aligned 1.3x face crop via CLIP ViT-L/14 "
+                            "representations without finding synthetic generation or localized partial-deepfake cues."
+                        ),
+                    }
+                )
+        elif detector_id == "sbi":
             if sev in {"high", "medium"}:
                 findings.append(
                     {
@@ -263,37 +308,43 @@ class Module4ForensicTranslator:
                     }
                 )
 
-        # 2. Lập luận về độ tự tin & biên độ logit
+        # 2. Confidence & logit margin
         if faces:
             peak_face = max(faces, key=lambda x: float(x.get("fake_probability", 0.0)))
             p_fake = float(peak_face.get("fake_probability", score))
             p_real = float(peak_face.get("real_probability", 1.0 - p_fake))
             logits = peak_face.get("logits") or {}
             fake_logit = logits.get("fake")
-            view_sz = self._format_view_size(
-                peak_face,
-                default_label="380x380" if detector_id == "sbi" else "384x384",
+            default_sz = (
+                "380x380"
+                if detector_id == "sbi"
+                else ("224x224" if detector_id == "gend" else "384x384")
             )
+            view_sz = self._format_view_size(peak_face, default_label=default_sz)
 
             if p_fake >= 0.85:
+                if detector_id == "sbi":
+                    reason_tail = " Distinct blending-boundary cues strongly outweigh natural facial transitions."
+                elif detector_id == "gend":
+                    reason_tail = " Distinct CLIP-space manipulation cues strongly outweigh authentic facial features."
+                else:
+                    reason_tail = " Strong generative indicators outweigh natural camera noise."
                 margin_detail = (
                     f"Model confidence is decisive: P(Fake) = {p_fake * 100:.1f}% vs. P(Real) = {p_real * 100:.1f}%"
                     + (f" (raw fake logit: {float(fake_logit):+.2f})." if fake_logit is not None else ".")
-                    + (
-                        " Distinct blending-boundary cues strongly outweigh natural facial transitions."
-                        if detector_id == "sbi"
-                        else " Strong generative indicators outweigh natural camera noise."
-                    )
+                    + reason_tail
                 )
                 margin_sev = "alert"
             elif p_fake >= 0.65:
+                if detector_id == "sbi":
+                    hint_tail = "Check whether Grad-CAM hotspots trace the jawline, cheek perimeter, or nose/eye splice boundary."
+                elif detector_id == "gend":
+                    hint_tail = "Check whether Grad-CAM hotspots concentrate on altered facial sub-regions (eyes, mouth, skin boundaries)."
+                else:
+                    hint_tail = "Verify whether Grad-CAM hotspots match unnatural skin, hair, or background details."
                 margin_detail = (
                     f"Model leans noticeably toward FAKE (P(Fake) = {p_fake * 100:.1f}% vs. P(Real) = {p_real * 100:.1f}%). "
-                    + (
-                        "Check whether Grad-CAM hotspots trace the jawline, cheek perimeter, or nose/eye splice boundary."
-                        if detector_id == "sbi"
-                        else "Verify whether Grad-CAM hotspots match unnatural skin, hair, or background details."
-                    )
+                    + hint_tail
                 )
                 margin_sev = "warning"
             elif p_fake >= 0.35:
@@ -323,7 +374,7 @@ class Module4ForensicTranslator:
                 }
             )
 
-            # 3. Lập luận từ vùng chú ý không gian Grad-CAM (xai_metrics)
+            # 3. Grad-CAM spatial attention evidence
             xai = peak_face.get("xai_metrics") or {}
             max_act = float(xai.get("max_activation", 0.0))
             mean_act = float(xai.get("mean_activation", 0.0))
@@ -345,12 +396,12 @@ class Module4ForensicTranslator:
                     elif high_area >= 0.20:
                         area_note = (
                             f"Suspect activations span broadly ({high_area * 100:.1f}% of the {view_sz} view at >60% intensity, "
-                            f"mean: {mean_act:.2f}, peak: {max_act:.2f}), pointing to pervasive synthetic textures across the scene."
+                            f"mean: {mean_act:.2f}, peak: {max_act:.2f}), pointing to pervasive synthetic textures across the face/scene."
                         )
                     else:
                         area_note = (
                             f"Grad-CAM pinpointed concentrated high-activation hotspots ({high_area * 100:.1f}% of the {view_sz} view at >60% intensity, "
-                            f"peak: {max_act:.2f}, mean: {mean_act:.2f}). Inspect the warm yellow/red regions (e.g., eyes, hairlines, or textured edges)."
+                            f"peak: {max_act:.2f}, mean: {mean_act:.2f}). Inspect the warm yellow/red regions (e.g., eyes, mouth, hairlines, or textured edges)."
                         )
                     xai_sev = "warning"
                 else:
@@ -368,7 +419,7 @@ class Module4ForensicTranslator:
                     }
                 )
 
-        # 4. Cảnh báo cắt viền / góc nghiêng (nếu có)
+        # 4. Clipping / extreme pose warning
         unreliable_faces = [
             f.get("global_face_id", "Face")
             for f in faces
@@ -393,13 +444,19 @@ class Module4ForensicTranslator:
             ]
             findings.append(
                 {
-                    "title": "Per-Face AI Scores" if detector_id == "sbi" else "Per-Region AI Scores",
+                    "title": "Per-Face AI Scores" if detector_id in {"sbi", "gend"} else "Per-Region AI Scores",
                     "severity": "info",
                     "detail": ", ".join(parts),
                 }
             )
 
-        if detector_id == "sbi":
+        if detector_id == "gend":
+            guidance = (
+                "How to read GenD Grad-CAM: Warm yellow/red patches on the 224x224 aligned face crop show "
+                "which facial regions (such as eyes, lips, skin patches, or jawlines) pushed the CLIP ViT-L/14 "
+                "model toward FAKE. Compare these regions with Module 3's Pixel Grain and Frequency (2D-FFT) maps."
+            )
+        elif detector_id == "sbi":
             guidance = (
                 "How to read SBI Grad-CAM: Warm yellow/red zones on the unrotated 380x380 face crop highlight "
                 "where face-swap blending seams, skin-tone mismatches, or landmark warp boundaries pushed the model "

@@ -48,6 +48,14 @@ MODEL_REGISTRY: Dict[str, ModelWeightSpec] = {
         license_tag="CC-BY-NC-4.0",
         source_note="DeepfakeBench F3Net (FAD branch, FaceForensics++ c23)",
     ),
+    "gend": ModelWeightSpec(
+        model_id="gend",
+        filename="config.json",
+        hf_repo_id="yermandy/GenD_CLIP_L_14",
+        hf_allow_patterns=("config.json", "model.safetensors", "README.md"),
+        license_tag="MIT",
+        source_note="GenD CLIP ViT-L/14 (WACV 2026, generalizable face manipulation detector)",
+    ),
     "sbi": ModelWeightSpec(
         model_id="sbi",
         filename="sbi_ffraw.tar",
@@ -202,7 +210,9 @@ def _has_valid_hf_files(repo_dir: Path) -> bool:
     has_config = (repo_dir / "config.json").exists()
     has_weights = any(
         p.exists() and p.stat().st_size > 0
-        for p in list(repo_dir.glob("*.safetensors")) + list(repo_dir.glob("*.bin")) + list(repo_dir.glob("*.pth"))
+        for p in list(repo_dir.glob("*.safetensors"))
+        + list(repo_dir.glob("*.bin"))
+        + list(repo_dir.glob("*.pth"))
     )
     return has_config and has_weights
 

@@ -236,6 +236,7 @@ class SBIDetector(BaseModule4Detector):
                 f"Missing keys: {missing[:6]} | Unexpected keys: {unexpected[:6]}"
             )
 
+        model.requires_grad_(False)
         model.to(self.device)
         model.eval()
 
@@ -365,18 +366,27 @@ class SBIDetector(BaseModule4Detector):
 
         if face_jobs:
             cam_ctx: Optional[GradCAM] = None
+            detach_handle = None
             if enable_gradcam:
                 try:
+                    # Truncate autograd before `cam_target` so the 32 MBConv blocks at 380x380
+                    # never retain activations during Grad-CAM (<1 MB overhead, identical map).
+                    detach_handle = self.model.cam_target.register_forward_pre_hook(
+                        lambda _m, inp: (inp[0].detach().requires_grad_(True),)
+                    )
                     cam_ctx = GradCAM(
                         model=self.model,
                         target_layers=[self.model.cam_target],
                     )
                 except Exception as exc:
                     print(f"[!] Warning: Grad-CAM initialization failed for sbi: {exc}")
+                    if detach_handle is not None:
+                        detach_handle.remove()
+                        detach_handle = None
                     cam_ctx = None
 
             try:
-                step = max(1, int(batch_size))
+                step = 1 if self.device.type == "cpu" else max(1, int(batch_size))
                 for start in range(0, len(face_jobs), step):
                     chunk = face_jobs[start : start + step]
                     tensors: List[torch.Tensor] = []
@@ -393,16 +403,6 @@ class SBIDetector(BaseModule4Detector):
                         logits = self.model(x_batch)
                         probs = torch.softmax(logits, dim=1)
 
-                    cam_maps: Optional[np.ndarray] = None
-                    if cam_ctx is not None:
-                        try:
-                            targets = [ClassifierOutputTarget(1) for _ in range(len(chunk))]
-                            with torch.enable_grad():
-                                cam_maps = cam_ctx(input_tensor=x_batch, targets=targets)
-                        except Exception as exc:
-                            print(f"[!] Warning: Grad-CAM forward/backward failed for sbi: {exc}")
-                            cam_maps = None
-
                     for i, job in enumerate(chunk):
                         real_prob = round(float(probs[i, 0].item()), 4)
                         fake_prob = round(float(probs[i, 1].item()), 4)
@@ -417,36 +417,45 @@ class SBIDetector(BaseModule4Detector):
                             "seam_focus_ratio": 0.0,
                         }
 
-                        if cam_maps is not None:
-                            cam_2d = np.nan_to_num(
-                                cam_maps[i], nan=0.0, posinf=1.0, neginf=0.0
-                            )
-                            cam_2d = np.clip(cam_2d, 0.0, 1.0)
-                            overlay_rgb = show_cam_on_image(
-                                rgb_01_list[i], cam_2d, use_rgb=True, image_weight=0.55
-                            )
-                            overlay_bgr = cv2.cvtColor(overlay_rgb, cv2.COLOR_RGB2BGR)
+                        if cam_ctx is not None:
+                            try:
+                                with torch.enable_grad():
+                                    cam_arr = cam_ctx(
+                                        input_tensor=x_batch[i : i + 1],
+                                        targets=[ClassifierOutputTarget(1)],
+                                    )
+                                cam_2d = np.nan_to_num(
+                                    cam_arr[0], nan=0.0, posinf=1.0, neginf=0.0
+                                )
+                                cam_2d = np.clip(cam_2d, 0.0, 1.0)
+                                overlay_rgb = show_cam_on_image(
+                                    rgb_01_list[i], cam_2d, use_rgb=True, image_weight=0.55
+                                )
+                                overlay_bgr = cv2.cvtColor(overlay_rgb, cv2.COLOR_RGB2BGR)
 
-                            clean_gid = (
-                                str(job["global_face_id"])
-                                .replace(" ", "_")
-                                .replace("#", "")
-                            )
-                            cam_file = (
-                                out_path
-                                / f"{job['frame_stem']}_{clean_gid}_sbi_gradcam.png"
-                            )
-                            if _imwrite_unicode(cam_file, overlay_bgr):
-                                gradcam_path_str = str(cam_file.resolve())
+                                clean_gid = (
+                                    str(job["global_face_id"])
+                                    .replace(" ", "_")
+                                    .replace("#", "")
+                                )
+                                cam_file = (
+                                    out_path
+                                    / f"{job['frame_stem']}_{clean_gid}_sbi_gradcam.png"
+                                )
+                                if _imwrite_unicode(cam_file, overlay_bgr):
+                                    gradcam_path_str = str(cam_file.resolve())
 
-                            xai_metrics = {
-                                "max_activation": round(float(np.max(cam_2d)), 4),
-                                "mean_activation": round(float(np.mean(cam_2d)), 4),
-                                "high_activation_area_ratio": round(
-                                    float(np.mean(cam_2d > 0.6)), 4
-                                ),
-                                "seam_focus_ratio": _compute_seam_focus_ratio(cam_2d),
-                            }
+                                xai_metrics = {
+                                    "max_activation": round(float(np.max(cam_2d)), 4),
+                                    "mean_activation": round(float(np.mean(cam_2d)), 4),
+                                    "high_activation_area_ratio": round(
+                                        float(np.mean(cam_2d > 0.6)), 4
+                                    ),
+                                    "seam_focus_ratio": _compute_seam_focus_ratio(cam_2d),
+                                }
+                                del cam_arr
+                            except Exception as exc:
+                                print(f"[!] Warning: Grad-CAM forward/backward failed for sbi: {exc}")
 
                         meta = job["crop_meta"]
                         out_sz = meta.get("output_size") or [self.input_size, self.input_size]
@@ -471,7 +480,11 @@ class SBIDetector(BaseModule4Detector):
                                 "xai_metrics": xai_metrics,
                             }
                         )
+
+                    del x_batch, logits, probs, tensors, rgb_01_list
             finally:
+                if detach_handle is not None:
+                    detach_handle.remove()
                 if cam_ctx is not None and hasattr(cam_ctx, "activations_and_grads"):
                     cam_ctx.activations_and_grads.release()
 

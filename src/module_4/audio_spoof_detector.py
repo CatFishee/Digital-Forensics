@@ -24,6 +24,7 @@ from .base import (
     BaseModule4Detector,
     CropSpec,
     compute_suspicion_level,
+    release_process_memory,
     resolve_torch_device,
 )
 
@@ -208,7 +209,7 @@ class AudioSpoofDetector(BaseModule4Detector):
       while maintaining near-zero false positives on AAC-compressed bona-fide human speech).
     - Extracts 16 kHz mono WAV via `ffmpeg`, scores up to 6 evenly spaced 5s speech segments,
       plots a 2-panel speech anti-spoofing & energy/lip-activity timeline, and runs an
-      auxiliary Lip-Activity vs. Speech Energy consistency check on Module 2's 5-frame bursts.
+      auxiliary Lip-Activity vs. Speech Energy check on Module 2's 5-frame bursts.
     - Cleanly reports `Not Applicable` on static images, silent videos, or videos without audio.
     """
 
@@ -277,16 +278,20 @@ class AudioSpoofDetector(BaseModule4Detector):
             raise RuntimeError(
                 f"Spectra-AASIST3 checkpoint mismatch: missing={missing[:5]}, unexpected={unexpected[:5]}"
             )
+        net.requires_grad_(False)
         net.to(self.device)
         net.eval()
         self.model = net
 
-    def unload(self) -> None:
+    def _release_neural_model(self) -> None:
         if self.model is not None:
             del self.model
             self.model = None
+            release_process_memory()
+
+    def unload(self) -> None:
+        self._release_neural_model()
         self._resolved_weights_file = None
-        gc.collect()
         super().unload()
 
     def _extract_mono_16k_wav(
@@ -398,7 +403,6 @@ class AudioSpoofDetector(BaseModule4Detector):
                 windows.append((st_f, min(dur_s, st_f + seg_len_s)))
 
         segments: List[Dict[str, Any]] = []
-        # Each active 5s segment is covered by 1 (if <= 4.25s) or 2 overlapping 64,600-sample crops
         crop_tensors: List[np.ndarray] = []
         crop_to_seg: List[int] = []
 
@@ -442,18 +446,18 @@ class AudioSpoofDetector(BaseModule4Detector):
             return segments
 
         seg_logits_acc: Dict[int, List[torch.Tensor]] = {}
-        step = max(1, int(batch_size))
+        step = 1 if self.device.type == "cpu" else max(1, int(batch_size))
 
         for start in range(0, len(crop_tensors), step):
             batch_np = np.stack(crop_tensors[start : start + step], axis=0)
             batch_t = torch.from_numpy(batch_np).to(self.device, dtype=torch.float32)
-            with torch.no_grad():
+            with torch.inference_mode():
                 logits = self.model(batch_t).reshape(-1, 2).detach().cpu().float()
 
             for local_i, seg_pos in enumerate(crop_to_seg[start : start + step]):
                 seg_logits_acc.setdefault(seg_pos, []).append(logits[local_i])
+            del batch_np, batch_t, logits
 
-        # In Spectra-AASIST3: index 0 = SPOOF / FAKE, index 1 = BONA-FIDE / REAL
         for seg_pos, lg_list in seg_logits_acc.items():
             mean_lg = torch.stack(lg_list, dim=0).mean(dim=0)
             probs = torch.softmax(mean_lg, dim=-1)
@@ -523,7 +527,6 @@ class AudioSpoofDetector(BaseModule4Detector):
                 "detail": "Insufficient face/burst frames at this moment for lip-activity comparison.",
             }
 
-        # Pick largest / primary face in anchor frame
         primary_face = max(
             faces,
             key=lambda f: max(0.0, float(f["bbox"][2]) - float(f["bbox"][0]))
@@ -619,7 +622,6 @@ class AudioSpoofDetector(BaseModule4Detector):
         net_mouth_delta = max(0.0, mean_mouth_delta - rigid_baseline)
         lm_jitter = float(np.std(mouth_aspect_vals)) if len(mouth_aspect_vals) >= 2 else 0.0
 
-        # Scale physical z-normalized patch change (~0.05 static -> ~0.35+ active articulation) into [0, 1]
         lip_activity = float(np.clip((net_mouth_delta / 0.30) + 2.5 * lm_jitter, 0.0, 1.0))
         lip_activity = round(lip_activity, 4)
 
@@ -682,7 +684,6 @@ class AudioSpoofDetector(BaseModule4Detector):
 
         max_t = max(duration_s, 0.5)
 
-        # --- Top Panel: Speech Anti-Spoofing Timeline ---
         ax_top.axhspan(0.0, 35.0, color="#21c354", alpha=0.10)
         ax_top.axhspan(35.0, 65.0, color="#ffbd2e", alpha=0.12)
         ax_top.axhspan(65.0, 100.0, color="#ff4b4b", alpha=0.12)
@@ -751,7 +752,6 @@ class AudioSpoofDetector(BaseModule4Detector):
         )
         ax_top.grid(True, linestyle=":", alpha=0.35)
 
-        # --- Bottom Panel: Speech Energy vs. Burst Lip-Activity ---
         if env_times.size > 0 and env_rms_norm.size > 0:
             env_pct = env_rms_norm * 100.0
             ax_bot.fill_between(env_times, 0.0, env_pct, color="#2563eb", alpha=0.22)
@@ -919,6 +919,9 @@ class AudioSpoofDetector(BaseModule4Detector):
         env_rms_norm = np.clip(env_rms / max(p95_rms, 0.012), 0.0, 1.0)
 
         segments = self._plan_and_score_segments(waveform, batch_size=batch_size)
+        # Release 1.28 GB Wav2Vec2-AASIST3 weights immediately before burst tracking & plotting
+        self._release_neural_model()
+
         eval_segments = [s for s in segments if s.get("evaluated") and s.get("fake_probability") is not None]
 
         if not eval_segments:

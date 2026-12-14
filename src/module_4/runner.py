@@ -4,19 +4,28 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 
 import numpy as np
+import torch
 
 from .audio_spoof_detector import AudioSpoofDetector
-from .base import BaseModule4Detector, compute_suspicion_level, resolve_torch_device
+from .base import (
+    BaseModule4Detector,
+    compute_suspicion_level,
+    release_process_memory,
+    resolve_torch_device,
+)
 from .community_vit import CommunityForensicsDetector
 from .forensic_translator import Module4ForensicTranslator
+from .gend_detector import GenDDetector
 from .sbi_detector import SBIDetector
 
 # Active Module 4 detectors.
 DETECTOR_REGISTRY: Dict[str, Type[BaseModule4Detector]] = {
+    GenDDetector.detector_id: GenDDetector,
     SBIDetector.detector_id: SBIDetector,
     CommunityForensicsDetector.detector_id: CommunityForensicsDetector,
     AudioSpoofDetector.detector_id: AudioSpoofDetector,
@@ -78,6 +87,16 @@ def _get_manifest_dir(m2_manifest: Dict[str, Any]) -> Path:
     return Path(artifacts_dir.get("root", Path("data/processed") / case_id))
 
 
+def _configure_cpu_threads() -> None:
+    """Bound PyTorch CPU threads so desktop UI and Streamlit stay responsive."""
+    total_cores = os.cpu_count() or 4
+    target_threads = min(6, max(2, total_cores // 2))
+    try:
+        torch.set_num_threads(target_threads)
+    except Exception:
+        pass
+
+
 def _build_detector_summary(
     cls: Type[BaseModule4Detector], res: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -137,6 +156,8 @@ def _run_sequential(
             detectors_skipped.append({"detector_id": det_id, "reason": str(exc)})
         finally:
             detector.unload()
+            del detector
+            release_process_memory()
 
     return detector_outputs, detector_summaries, detectors_executed, detectors_skipped
 
@@ -168,7 +189,6 @@ def _run_parallel(
 
     loaded_items: List[Tuple[str, Type[BaseModule4Detector], BaseModule4Detector]] = []
     try:
-        # 1. Pre-load an toàn (tránh xung đột cache/download khi nhiều thread cùng tải)
         for det_id in target_ids:
             cls = DETECTOR_REGISTRY.get(det_id)
             if cls is None:
@@ -185,7 +205,6 @@ def _run_parallel(
                 detector.unload()
                 detectors_skipped.append({"detector_id": det_id, "reason": str(exc)})
 
-        # 2. Chạy suy luận & Grad-CAM song song
         if loaded_items:
             def _worker(
                 item: Tuple[str, Type[BaseModule4Detector], BaseModule4Detector]
@@ -212,7 +231,6 @@ def _run_parallel(
                     except Exception as exc:
                         detectors_skipped.append({"detector_id": d_id, "reason": str(exc)})
 
-            # Giữ đúng thứ tự ưu tiên như target_ids
             for det_id in target_ids:
                 if det_id in temp_results:
                     d_cls, d_res = temp_results[det_id]
@@ -225,6 +243,8 @@ def _run_parallel(
                 detector.unload()
             except Exception:
                 pass
+        loaded_items.clear()
+        release_process_memory()
 
     return detector_outputs, detector_summaries, detectors_executed, detectors_skipped
 
@@ -252,7 +272,14 @@ def run_module4(
         if detector_ids is not None
         else list(DETECTOR_REGISTRY.keys())
     )
-    resolved_device = str(resolve_torch_device(device))
+    resolved_device_obj = resolve_torch_device(device)
+    resolved_device = str(resolved_device_obj)
+    is_cpu = resolved_device_obj.type == "cpu"
+
+    if is_cpu:
+        _configure_cpu_threads()
+    effective_batch_size = 1 if is_cpu else max(1, int(batch_size))
+
     mode_norm = "parallel" if str(execution_mode).lower() == "parallel" else "sequential"
 
     if mode_norm == "parallel" and len(target_ids) > 1:
@@ -267,7 +294,7 @@ def run_module4(
             m4_root=m4_root,
             resolved_device=resolved_device,
             auto_download=auto_download,
-            batch_size=batch_size,
+            batch_size=effective_batch_size,
             enable_gradcam=enable_gradcam,
         )
         mode_display = "Parallel Concurrent (Pre-loaded)"
@@ -283,7 +310,7 @@ def run_module4(
             m4_root=m4_root,
             resolved_device=resolved_device,
             auto_download=auto_download,
-            batch_size=batch_size,
+            batch_size=effective_batch_size,
             enable_gradcam=enable_gradcam,
         )
         mode_display = "Sequential Lazy-Loading"
@@ -388,7 +415,7 @@ def run_module4(
             "execution_mode": mode_display,
             "device_target": resolved_device,
             "gradcam_enabled": bool(enable_gradcam),
-            "batch_size": int(batch_size),
+            "batch_size": int(effective_batch_size),
             "case_aggregation": "mean" if is_multi_frame else "single_frame",
         },
         "detectors_executed": detectors_executed,

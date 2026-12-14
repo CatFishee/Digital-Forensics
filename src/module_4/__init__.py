@@ -2,6 +2,7 @@ from .audio_spoof_detector import AudioSpoofDetector
 from .base import BaseModule4Detector, CropSpec, compute_suspicion_level
 from .community_vit import CommunityForensicsDetector
 from .forensic_translator import Module4ForensicTranslator
+from .gend_detector import GenDDetector
 from .sbi_detector import SBIDetector
 from .runner import (
     DETECTOR_REGISTRY,
@@ -25,6 +26,7 @@ __all__ = [
     "BaseModule4Detector",
     "CommunityForensicsDetector",
     "CropSpec",
+    "GenDDetector",
     "Module4ForensicTranslator",
     "SBIDetector",
     "DETECTOR_REGISTRY",
