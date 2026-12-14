@@ -69,10 +69,11 @@ MODEL_REGISTRY: Dict[str, ModelWeightSpec] = {
     ),
     "commfor": ModelWeightSpec(
         model_id="commfor",
-        filename="config.json",
-        hf_repo_id="buildborderless/CommunityForensics-DeepfakeDet-ViT",
-        license_tag="Apache-2.0 / Research",
-        source_note="Community Forensics ViT-S/16 (CVPR 2025, 384x384 whole-frame AI detector)",
+        filename="model.safetensors",
+        hf_repo_id="Thermostatic/community-forensics-frontier-detector-2026-08",
+        hf_allow_patterns=("config.json", "model.safetensors", "calibrator.json"),
+        license_tag="MIT",
+        source_note="Community Forensics ViT-S/16 Frontier 2026-08 (384x384, OwensLab/commfor-model-384 fine-tune)",
     ),
     "audio_spoof": ModelWeightSpec(
         model_id="audio_spoof",

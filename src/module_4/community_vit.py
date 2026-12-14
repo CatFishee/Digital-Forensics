@@ -8,10 +8,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 from PIL import Image
+import timm
 import torch
 import torch.nn as nn
+from safetensors.torch import load_file
 from torchvision import transforms
-from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 from .base import (
     BaseModule4Detector,
@@ -22,32 +23,14 @@ from .base import (
 
 
 def _reshape_transform_vit(tensor: torch.Tensor) -> torch.Tensor:
-    """Biến đổi chuỗi token 1D của ViT thành tensor không gian 2D cho Grad-CAM."""
+    """Reshape 1D ViT patch tokens (excluding CLS) into a 2D spatial tensor for Grad-CAM."""
     if tensor.dim() == 3:
         num_patches = tensor.size(1) - 1
         side = int(round(num_patches ** 0.5))
         if side * side == num_patches:
             result = tensor[:, 1:, :].reshape(tensor.size(0), side, side, tensor.size(2))
-            return result.permute(0, 3, 1, 2).contiguous()
+            return result.permute(0, 3, 1, 2)
     return tensor
-
-
-def _detach_for_cam_hook(_module: nn.Module, _inp: Any, out: Any) -> Any:
-    """Truncate autograd after block -2 so Grad-CAM only tracks the final block."""
-    if isinstance(out, tuple):
-        return (out[0].detach().requires_grad_(True), *out[1:])
-    return out.detach().requires_grad_(True)
-
-
-class _HFLogitsWrapper(nn.Module):
-    """Bọc ViTForImageClassification để trả về Tensor logits thuần cho pytorch_grad_cam."""
-
-    def __init__(self, hf_model: nn.Module) -> None:
-        super().__init__()
-        self.hf_model = hf_model
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.hf_model(pixel_values=x).logits
 
 
 def _imwrite_unicode(path: Path, image: np.ndarray) -> bool:
@@ -61,13 +44,15 @@ def _imwrite_unicode(path: Path, image: np.ndarray) -> bool:
 
 class CommunityForensicsDetector(BaseModule4Detector):
     """
-    Module 4 Plugin: Community Forensics ViT-S/16 (CVPR 2025)
-    - Phân tích toàn khung hình (raw_frame: shortest_edge 440 -> center_crop 384x384).
-    - Hỗ trợ Grad-CAM trên cả transformers >= 5.x (vit.layers) và 4.x (vit.encoder.layer).
+    Module 4 Plugin: Community Forensics ViT-S/16 (2026 Frontier Fine-Tune)
+    - Base architecture: OwensLab/commfor-model-384 (timm vit_small_patch16_384, 21.8M params)
+    - Checkpoint: Thermostatic/community-forensics-frontier-detector-2026-08
+    - Input: whole raw frame (short-edge 440 -> center-crop 384x384) + ImageNet normalization
+    - Calibration: sigmoid(slope * raw_logit + intercept), threshold = 0.65 (raw_logit >= 1.359375)
     """
 
     detector_id: str = "commfor"
-    display_name: str = "Community Forensics ViT-S/16 (CVPR 2025)"
+    display_name: str = "Community Forensics ViT-S/16 (2026 Frontier)"
     paradigm: str = "AI-Generated Full-Frame Forensics"
     input_size: int = 384
     input_source: str = "raw_frame"
@@ -79,75 +64,71 @@ class CommunityForensicsDetector(BaseModule4Detector):
         border_mode="none",
     )
 
-    DEFAULT_HF_MODEL = "buildborderless/CommunityForensics-DeepfakeDet-ViT"
-
-    def __init__(
-        self,
-        weights_path: Optional[str] = None,
-        hf_model_name: str = DEFAULT_HF_MODEL,
-    ) -> None:
+    def __init__(self, weights_path: Optional[str] = None) -> None:
         super().__init__(weights_path=weights_path)
-        self.hf_model_name = hf_model_name
         self.model: Optional[nn.Module] = None
-        self.processor = None
-        self._fallback_transform = None
-        self._loaded_weights_path: str = hf_model_name
+        self.cam = None
+        self._loaded_weights_path: str = ""
+        self._transform: Optional[transforms.Compose] = None
+
+        # Defaults matching Thermostatic/community-forensics-frontier-detector-2026-08 config.json
+        self._image_mean: List[float] = [0.485, 0.456, 0.406]
+        self._image_std: List[float] = [0.229, 0.224, 0.225]
+        self._resize_short: int = 440
+        self._crop_size: int = 384
+        self._cal_slope: float = 1.0
+        self._cal_intercept: float = -0.7403357915937764
+        self._prob_threshold: float = 0.65
 
         torch.manual_seed(42)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(42)
 
-    def _get_norm_stats(self) -> Tuple[List[float], List[float]]:
-        mean = [0.48145466, 0.4578275, 0.40821073]
-        std = [0.26862954, 0.26130258, 0.27577711]
-        if self.processor is not None:
-            mean = list(getattr(self.processor, "image_mean", mean))
-            std = list(getattr(self.processor, "image_std", std))
-        return mean, std
+    @staticmethod
+    def _load_clean_state_dict(weights_file: Path, model: nn.Module) -> None:
+        if weights_file.suffix.lower() == ".safetensors":
+            raw_sd = load_file(str(weights_file))
+        else:
+            ckpt = torch.load(str(weights_file), map_location="cpu")
+            raw_sd = ckpt.get("state_dict", ckpt)
 
-    def _prepare_native_tensor(self, pil_img: Image.Image, crop_size: int = 384) -> torch.Tensor:
-        mean, std = self._get_norm_stats()
-        tf = transforms.Compose(
-            [
-                transforms.CenterCrop(crop_size),
-                transforms.ToTensor(),
-                transforms.Normalize(mean=mean, std=std),
-            ]
+        target_keys = set(model.state_dict().keys())
+        cleaned_sd: Dict[str, torch.Tensor] = {}
+        for k, v in raw_sd.items():
+            nk = k
+            for prefix in ("model.", "vit.", "backbone."):
+                if nk.startswith(prefix) and nk[len(prefix):] in target_keys:
+                    nk = nk[len(prefix):]
+                    break
+            if nk not in target_keys:
+                if nk.startswith("fc."):
+                    nk = "head." + nk[3:]
+                elif nk.startswith("classifier."):
+                    nk = "head." + nk[11:]
+            cleaned_sd[nk] = v
+
+        missing, unexpected = model.load_state_dict(cleaned_sd, strict=False)
+        if missing or unexpected:
+            raise RuntimeError(
+                f"Checkpoint key mismatch for {weights_file.name}: "
+                f"missing={len(missing)}, unexpected={len(unexpected)}"
+            )
+
+    def _apply_repo_config(self, cfg_file: Path) -> None:
+        if not cfg_file.exists():
+            return
+        cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        self._image_mean = list(cfg.get("image_mean", self._image_mean))
+        self._image_std = list(cfg.get("image_std", self._image_std))
+        self._resize_short = int(cfg.get("resize_short_edge", self._resize_short))
+        self._crop_size = int(cfg.get("input_size", self._crop_size))
+        self._prob_threshold = float(
+            cfg.get("target_probability_threshold", self._prob_threshold)
         )
-        return tf(pil_img).unsqueeze(0).to(self.device)
-
-    def _build_fallback_transform(self, source_ref: str) -> transforms.Compose:
-        mean = [0.48145466, 0.4578275, 0.40821073]
-        std = [0.26862954, 0.26130258, 0.27577711]
-        resize_short = 440
-        crop_size = 384
-
-        try:
-            cfg_file = Path(source_ref) / "preprocessor_config.json"
-            if not cfg_file.exists():
-                from huggingface_hub import hf_hub_download
-
-                cfg_file = Path(hf_hub_download(source_ref, "preprocessor_config.json"))
-            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
-            mean = cfg.get("image_mean", mean)
-            std = cfg.get("image_std", std)
-            if isinstance(cfg.get("size"), dict):
-                resize_short = int(cfg["size"].get("shortest_edge", resize_short))
-            if isinstance(cfg.get("crop_size"), dict):
-                crop_size = int(cfg["crop_size"].get("height", crop_size))
-        except Exception:
-            pass
-
-        return transforms.Compose(
-            [
-                transforms.Resize(
-                    resize_short, interpolation=transforms.InterpolationMode.BICUBIC
-                ),
-                transforms.CenterCrop(crop_size),
-                transforms.ToTensor(),
-                transforms.Normalize(mean=mean, std=std),
-            ]
-        )
+        cal = cfg.get("calibration") or {}
+        if cal:
+            self._cal_slope = float(cal.get("slope", self._cal_slope))
+            self._cal_intercept = float(cal.get("intercept", self._cal_intercept))
 
     def load(self, device: str = "auto", auto_download: bool = True) -> None:
         if self._is_loaded and self.model is not None:
@@ -157,108 +138,77 @@ class CommunityForensicsDetector(BaseModule4Detector):
         weights_ref = self.resolve_weights_path(auto_download=auto_download)
         weights_p = Path(weights_ref)
 
-        hf_source = str(weights_p) if weights_p.is_dir() else self.hf_model_name
-        try:
-            self.processor = AutoImageProcessor.from_pretrained(hf_source)
-            self._fallback_transform = None
-        except Exception:
-            self.processor = None
-            self._fallback_transform = self._build_fallback_transform(hf_source)
+        if weights_p.is_dir():
+            cfg_file = weights_p / "config.json"
+            weights_file = weights_p / "model.safetensors"
+            if not weights_file.exists():
+                candidates = list(weights_p.glob("*.safetensors")) + list(weights_p.glob("*.pth"))
+                if not candidates:
+                    raise FileNotFoundError(f"No weight file found inside {weights_p}")
+                weights_file = candidates[0]
+        else:
+            weights_file = weights_p
+            cfg_file = weights_p.parent / "config.json"
 
-        self.model = AutoModelForImageClassification.from_pretrained(hf_source)
+        self._apply_repo_config(cfg_file)
+        self._transform = transforms.Compose(
+            [
+                transforms.Resize(
+                    self._resize_short,
+                    interpolation=transforms.InterpolationMode.BICUBIC,
+                ),
+                transforms.CenterCrop(self._crop_size),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=self._image_mean, std=self._image_std),
+            ]
+        )
 
-        if weights_p.is_file():
-            checkpoint = torch.load(str(weights_p), map_location="cpu")
-            state_dict = checkpoint.get("state_dict", checkpoint)
-            incompatible = self.model.load_state_dict(state_dict, strict=False)
-            total_keys = max(len(self.model.state_dict()), 1)
-            if len(incompatible.missing_keys) > 0.25 * total_keys:
-                raise RuntimeError(
-                    f"Checkpoint architecture mismatch! Missing {len(incompatible.missing_keys)}/{total_keys} keys."
-                )
-
-        self.model.requires_grad_(False)
+        self.model = timm.create_model(
+            "vit_small_patch16_384", pretrained=False, num_classes=1
+        )
+        self._load_clean_state_dict(weights_file, self.model)
         self.model.to(self.device)
         self.model.eval()
-        self._loaded_weights_path = str(weights_p.resolve())
+        self._loaded_weights_path = str(weights_file.resolve())
+
+        from pytorch_grad_cam import GradCAM
+
+        try:
+            target_layer = self.model.blocks[-1].norm1
+            self.cam = GradCAM(
+                model=self.model,
+                target_layers=[target_layer],
+                reshape_transform=_reshape_transform_vit,
+            )
+        except Exception as exc:
+            print(f"[!] Warning: Grad-CAM initialization failed for commfor: {exc}")
+            self.cam = None
+
         self._is_loaded = True
 
     def unload(self) -> None:
+        if self.cam is not None:
+            del self.cam
+            self.cam = None
         if self.model is not None:
             del self.model
             self.model = None
-        if self.processor is not None:
-            del self.processor
-            self.processor = None
-        self._fallback_transform = None
+        self._transform = None
         super().unload()
 
-    def _resolve_gradcam_layers(self) -> Tuple[Optional[nn.Module], nn.Module]:
-        assert self.model is not None
-        vit_backbone = getattr(self.model, "vit", self.model)
-        if hasattr(vit_backbone, "layers"):
-            blocks = vit_backbone.layers
-        elif hasattr(vit_backbone, "encoder") and hasattr(vit_backbone.encoder, "layer"):
-            blocks = vit_backbone.encoder.layer
-        elif hasattr(vit_backbone, "blocks"):
-            blocks = vit_backbone.blocks
-        else:
-            raise AttributeError("Unsupported ViT architecture: cannot locate transformer blocks.")
-
-        prev_block = blocks[-2] if len(blocks) >= 2 else None
-        last_block = blocks[-1]
-        target_layer = getattr(
-            last_block, "layernorm_before", getattr(last_block, "norm1", last_block)
-        )
-        return prev_block, target_layer
-
-    def _prepare_input_tensor(self, pil_img: Image.Image) -> torch.Tensor:
-        if self.processor is not None:
-            inputs = self.processor(images=pil_img, return_tensors="pt")
-            return inputs["pixel_values"].to(self.device)
-        assert self._fallback_transform is not None
-        return self._fallback_transform(pil_img).unsqueeze(0).to(self.device)
-
-    def _infer_probabilities(
-        self, logits: torch.Tensor
-    ) -> Tuple[float, float, int, Dict[str, float]]:
-        num_classes = int(logits.shape[-1])
-        if num_classes == 1:
-            raw_logit = float(logits[0, 0].item())
-            prob_fake = float(torch.sigmoid(logits[0, 0]).item())
-            prob_real = 1.0 - prob_fake
-            return (
-                prob_fake,
-                prob_real,
-                0,
-                {"real": round(-raw_logit, 4), "fake": round(raw_logit, 4)},
-            )
-
-        probs = torch.softmax(logits, dim=-1)[0]
-        id2label = getattr(self.model.config, "id2label", {}) or {}
-        label2id = {str(v).lower(): int(k) for k, v in id2label.items()}
-        fake_idx = label2id.get("fake", label2id.get("ai", 1))
-        real_idx = label2id.get("real", label2id.get("human", 0 if fake_idx == 1 else 1))
-
-        prob_fake = float(probs[fake_idx].item())
-        prob_real = float(probs[real_idx].item())
-        return (
-            prob_fake,
-            prob_real,
-            fake_idx,
-            {
-                "real": round(float(logits[0, real_idx].item()), 4),
-                "fake": round(float(logits[0, fake_idx].item()), 4),
-            },
-        )
-
-    def _build_visual_crop(self, pil_img: Image.Image, size: int) -> Image.Image:
-        resize_short = int(round(size * 440 / 384))
-        return transforms.CenterCrop(size)(
+    def _build_visual_crop(self, pil_img: Image.Image) -> Image.Image:
+        return transforms.CenterCrop(self._crop_size)(
             transforms.Resize(
-                resize_short, interpolation=transforms.InterpolationMode.BICUBIC
+                self._resize_short,
+                interpolation=transforms.InterpolationMode.BICUBIC,
             )(pil_img)
         )
+
+    def _score_logit(self, raw_logit: float) -> Tuple[float, float]:
+        cal_logit = self._cal_slope * raw_logit + self._cal_intercept
+        prob_fake = float(torch.sigmoid(torch.tensor(cal_logit)).item())
+        prob_real = 1.0 - prob_fake
+        return prob_fake, prob_real
 
     def analyze_case(
         self,
@@ -267,182 +217,118 @@ class CommunityForensicsDetector(BaseModule4Detector):
         batch_size: int = 4,
         enable_gradcam: bool = True,
     ) -> Dict[str, Any]:
-        if not self._is_loaded or self.model is None:
+        if not self._is_loaded or self.model is None or self._transform is None:
             raise RuntimeError("CommunityForensicsDetector must be loaded before analyze_case().")
 
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         frames_detail = m2_manifest.get("frames_detail", []) or []
 
-        cam_ctx = None
-        detach_handle = None
-        if enable_gradcam:
-            try:
-                from pytorch_grad_cam import GradCAM
-
-                prev_block, target_layer = self._resolve_gradcam_layers()
-                if prev_block is not None:
-                    detach_handle = prev_block.register_forward_hook(_detach_for_cam_hook)
-                cam_ctx = GradCAM(
-                    model=_HFLogitsWrapper(self.model),
-                    target_layers=[target_layer],
-                    reshape_transform=_reshape_transform_vit,
-                )
-            except Exception as exc:
-                print(f"[!] Warning: Grad-CAM initialization failed for commfor: {exc}")
-                if detach_handle is not None:
-                    detach_handle.remove()
-                    detach_handle = None
-                cam_ctx = None
-
         frame_results: List[Dict[str, Any]] = []
         eval_scores: List[float] = []
 
-        try:
-            for idx, frame_rec in enumerate(frames_detail):
-                frame_idx = int(frame_rec.get("frame_display_index", idx + 1))
-                frame_path = frame_rec.get("frame_path", "")
+        for idx, frame_rec in enumerate(frames_detail):
+            frame_idx = int(frame_rec.get("frame_display_index", idx + 1))
+            frame_path = frame_rec.get("frame_path", "")
 
-                if not frame_path or not Path(frame_path).exists():
-                    frame_results.append(
-                        {
-                            "frame_index": frame_idx,
-                            "frame_path": frame_path,
-                            "evaluated": False,
-                            "fake_probability": None,
-                            "suspicion_level": "low",
-                            "peak_face_id": None,
-                            "faces": [],
-                        }
-                    )
-                    continue
-
-                with Image.open(frame_path) as opened_img:
-                    pil_img = opened_img.convert("RGB")
-
-                t_default = self._prepare_input_tensor(pil_img)
-                cam_h, cam_w = int(t_default.shape[2]), int(t_default.shape[3])
-
-                use_dual_scale = min(pil_img.size) >= 440 and cam_h == cam_w
-                if use_dual_scale:
-                    t_native = self._prepare_native_tensor(pil_img, crop_size=cam_h)
-                    with torch.no_grad():
-                        if self.device.type == "cpu":
-                            l_def = self.model(pixel_values=t_default).logits
-                            l_nat = self.model(pixel_values=t_native).logits
-                        else:
-                            batch_logits = self.model(
-                                pixel_values=torch.cat([t_default, t_native], dim=0)
-                            ).logits
-                            l_def, l_nat = batch_logits[0:1], batch_logits[1:2]
-                    p_def, _, idx_def, logits_def = self._infer_probabilities(l_def)
-                    p_nat, _, idx_nat, logits_nat = self._infer_probabilities(l_nat)
-
-                    prob_fake = 0.75 * max(p_def, p_nat) + 0.25 * min(p_def, p_nat)
-                    prob_real = 1.0 - prob_fake
-                    if p_nat > p_def:
-                        input_tensor = t_native
-                        cam_target_idx = idx_nat
-                        logits_dict = logits_nat
-                        vis_pil = transforms.CenterCrop(cam_h)(pil_img)
-                        del t_default
-                    else:
-                        input_tensor = t_default
-                        cam_target_idx = idx_def
-                        logits_dict = logits_def
-                        vis_pil = self._build_visual_crop(pil_img, cam_h)
-                        del t_native
-                else:
-                    input_tensor = t_default
-                    with torch.no_grad():
-                        logits = self.model(pixel_values=input_tensor).logits
-                    prob_fake, prob_real, cam_target_idx, logits_dict = self._infer_probabilities(logits)
-                    vis_pil = (
-                        self._build_visual_crop(pil_img, cam_h)
-                        if cam_h == cam_w
-                        else pil_img.resize((cam_w, cam_h), Image.Resampling.BICUBIC)
-                    )
-
-                sev = compute_suspicion_level(prob_fake)
-                pred_label = "FAKE" if prob_fake >= 0.50 else "REAL"
-                eval_scores.append(prob_fake)
-
-                vis_rgb = np.array(vis_pil, dtype=np.uint8)
-                vis_bgr = cv2.cvtColor(vis_rgb, cv2.COLOR_RGB2BGR)
-
-                frame_stem = Path(frame_path).stem
-                crop_file = out_dir / f"{frame_stem}_commfor_crop.png"
-                crop_path_str = str(crop_file.resolve()) if _imwrite_unicode(crop_file, vis_bgr) else frame_path
-
-                gradcam_path_str: Optional[str] = None
-                xai_metrics = {
-                    "max_activation": 0.0,
-                    "mean_activation": 0.0,
-                    "high_activation_area_ratio": 0.0,
-                }
-
-                if enable_gradcam and cam_ctx is not None:
-                    try:
-                        from pytorch_grad_cam.utils.image import show_cam_on_image
-                        from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
-
-                        targets = [ClassifierOutputTarget(cam_target_idx)]
-                        with torch.enable_grad():
-                            grayscale_cam = cam_ctx(
-                                input_tensor=input_tensor, targets=targets
-                            )[0, :]
-
-                        img_float = vis_rgb.astype(np.float32) / 255.0
-                        overlay_rgb = show_cam_on_image(img_float, grayscale_cam, use_rgb=True)
-                        overlay_bgr = cv2.cvtColor(overlay_rgb, cv2.COLOR_RGB2BGR)
-                        cam_file = out_dir / f"{frame_stem}_commfor_gradcam.png"
-                        if _imwrite_unicode(cam_file, overlay_bgr):
-                            gradcam_path_str = str(cam_file.resolve())
-
-                        xai_metrics = {
-                            "max_activation": round(float(np.max(grayscale_cam)), 4),
-                            "mean_activation": round(float(np.mean(grayscale_cam)), 4),
-                            "high_activation_area_ratio": round(
-                                float(np.mean(grayscale_cam > 0.6)), 4
-                            ),
-                        }
-                    except Exception as exc:
-                        print(f"[!] Error generating Grad-CAM for commfor: {exc}")
-
-                del input_tensor
-
-                face_entry = {
-                    "face_index": 0,
-                    "global_face_id": "Full Frame",
-                    "prediction_label": pred_label,
-                    "fake_probability": round(prob_fake, 4),
-                    "real_probability": round(prob_real, 4),
-                    "suspicion_level": sev,
-                    "input_crop_path": crop_path_str,
-                    "input_size": [cam_w, cam_h],
-                    "gradcam_overlay_path": gradcam_path_str,
-                    "padded_ratio": 0.0,
-                    "unreliable_pose_warning": False,
-                    "logits": logits_dict,
-                    "xai_metrics": xai_metrics,
-                }
-
+            if not frame_path or not Path(frame_path).exists():
                 frame_results.append(
                     {
                         "frame_index": frame_idx,
                         "frame_path": frame_path,
-                        "evaluated": True,
-                        "fake_probability": round(prob_fake, 4),
-                        "suspicion_level": sev,
-                        "peak_face_id": "Full Frame",
-                        "faces": [face_entry],
+                        "evaluated": False,
+                        "fake_probability": None,
+                        "suspicion_level": "low",
+                        "peak_face_id": None,
+                        "faces": [],
                     }
                 )
-        finally:
-            if detach_handle is not None:
-                detach_handle.remove()
-            if cam_ctx is not None and hasattr(cam_ctx, "activations_and_grads"):
-                cam_ctx.activations_and_grads.release()
+                continue
+
+            pil_img = Image.open(frame_path).convert("RGB")
+            input_tensor = self._transform(pil_img).unsqueeze(0).to(self.device)
+
+            with torch.no_grad():
+                logits = self.model(input_tensor)
+            raw_logit = float(logits.reshape(-1)[0].item())
+
+            prob_fake, prob_real = self._score_logit(raw_logit)
+            sev = compute_suspicion_level(prob_fake)
+            pred_label = "FAKE" if prob_fake >= self._prob_threshold else "REAL"
+            eval_scores.append(prob_fake)
+
+            vis_pil = self._build_visual_crop(pil_img)
+            vis_rgb = np.array(vis_pil, dtype=np.uint8)
+            vis_bgr = cv2.cvtColor(vis_rgb, cv2.COLOR_RGB2BGR)
+
+            frame_stem = Path(frame_path).stem
+            crop_file = out_dir / f"{frame_stem}_commfor_crop.png"
+            crop_path_str = (
+                str(crop_file.resolve()) if _imwrite_unicode(crop_file, vis_bgr) else frame_path
+            )
+
+            gradcam_path_str: Optional[str] = None
+            xai_metrics = {
+                "max_activation": 0.0,
+                "mean_activation": 0.0,
+                "high_activation_area_ratio": 0.0,
+            }
+
+            if enable_gradcam and self.cam is not None:
+                try:
+                    from pytorch_grad_cam.utils.image import show_cam_on_image
+                    from pytorch_grad_cam.utils.model_targets import ClassifierOutputTarget
+
+                    targets = [ClassifierOutputTarget(0)]
+                    with torch.enable_grad():
+                        grayscale_cam = self.cam(
+                            input_tensor=input_tensor, targets=targets
+                        )[0, :]
+
+                    img_float = vis_rgb.astype(np.float32) / 255.0
+                    overlay_rgb = show_cam_on_image(img_float, grayscale_cam, use_rgb=True)
+                    overlay_bgr = cv2.cvtColor(overlay_rgb, cv2.COLOR_RGB2BGR)
+                    cam_file = out_dir / f"{frame_stem}_commfor_gradcam.png"
+                    if _imwrite_unicode(cam_file, overlay_bgr):
+                        gradcam_path_str = str(cam_file.resolve())
+
+                    xai_metrics = {
+                        "max_activation": round(float(np.max(grayscale_cam)), 4),
+                        "mean_activation": round(float(np.mean(grayscale_cam)), 4),
+                        "high_activation_area_ratio": round(
+                            float(np.mean(grayscale_cam > 0.6)), 4
+                        ),
+                    }
+                except Exception as exc:
+                    print(f"[!] Error generating Grad-CAM for commfor: {exc}")
+
+            face_entry = {
+                "face_index": 0,
+                "global_face_id": "Full Frame",
+                "prediction_label": pred_label,
+                "fake_probability": round(prob_fake, 4),
+                "real_probability": round(prob_real, 4),
+                "suspicion_level": sev,
+                "input_crop_path": crop_path_str,
+                "input_size": [self._crop_size, self._crop_size],
+                "gradcam_overlay_path": gradcam_path_str,
+                "padded_ratio": 0.0,
+                "unreliable_pose_warning": False,
+                "logits": {"real": round(-raw_logit, 4), "fake": round(raw_logit, 4)},
+                "xai_metrics": xai_metrics,
+            }
+
+            frame_results.append(
+                {
+                    "frame_index": frame_idx,
+                    "frame_path": frame_path,
+                    "evaluated": True,
+                    "fake_probability": round(prob_fake, 4),
+                    "suspicion_level": sev,
+                    "peak_face_id": "Full Frame",
+                    "faces": [face_entry],
+                }
+            )
 
         if eval_scores:
             mean_s = round(float(np.mean(eval_scores)), 4)
