@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -32,6 +32,10 @@ from src.module_4 import (
     get_required_crop_specs,
     list_available_detectors,
     run_module4,
+)
+from src.module_5 import (
+    generate_forensic_report_package,
+    run_module5_fusion,
 )
 
 TEMP_DIR = Path("data/raw")
@@ -1692,6 +1696,8 @@ else:
         st.session_state["m2_result"] = None
         st.session_state["m3_result"] = None
         st.session_state["m4_result"] = None
+        st.session_state["m5_fusion"] = None
+        st.session_state["m5_package"] = None
         st.session_state.pop("m2_cache_key", None)
         st.session_state.pop("m2_frame_record_paths", None)
         st.rerun()
@@ -1722,19 +1728,33 @@ if uploaded_file is not None:
         orig_p = Path(uploaded_file.name)
         raw_filename = _unique_timestamped_name(TEMP_DIR, orig_p.stem, orig_p.suffix)
         raw_dest = TEMP_DIR / raw_filename
+        buf_md5 = hashlib.md5(raw_bytes).hexdigest()
+        buf_sha256 = hashlib.sha256(raw_bytes).hexdigest()
         with open(raw_dest, "wb") as f:
             f.write(raw_bytes)
+        disk_verify = calculate_hashes(str(raw_dest)) or {}
+        st.session_state["ingestion_custody"] = {
+            "MD5": buf_md5,
+            "SHA-256": buf_sha256,
+            "ingested_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "upload_buffer_verified": (
+                disk_verify.get("SHA-256") == buf_sha256 and disk_verify.get("MD5") == buf_md5
+            ),
+        }
         st.session_state["active_upload_sig"] = upload_sig
         st.session_state["active_raw_path"] = str(raw_dest)
         st.session_state.pop("m2_cache_key", None)
         st.session_state["m2_result"] = None
         st.session_state["m3_result"] = None
         st.session_state["m4_result"] = None
+        st.session_state["m5_fusion"] = None
+        st.session_state["m5_package"] = None
 
     file_path = st.session_state["active_raw_path"]
     original_stem = Path(uploaded_file.name).stem
     hashes = calculate_hashes(file_path)
-    file_sha = hashes["SHA-256"] if hashes else upload_buf_hash
+    ingestion_custody = st.session_state.get("ingestion_custody") or hashes
+    file_sha = (ingestion_custody or {}).get("SHA-256") or (hashes["SHA-256"] if hashes else upload_buf_hash)
 
     # =====================================================
     # MODULE 1: EVIDENCE INGESTION & DATA INTEGRITY
@@ -1823,6 +1843,22 @@ if uploaded_file is not None:
                         crop_specs=crop_specs,
                     )
                     frame_record_paths = _save_module2_json_records(m2_res)
+                    try:
+                        custody_log_path = Path(m2_res["artifacts_directory"]["root"]) / "custody_baseline.json"
+                        custody_log_path.write_text(
+                            json.dumps(
+                                {
+                                    "original_filename": uploaded_file.name,
+                                    "working_path": str(Path(file_path).resolve()),
+                                    **(ingestion_custody or {}),
+                                },
+                                ensure_ascii=False,
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
+                    except Exception:
+                        pass
                     m3_res = _run_module3_on_raw_frames(m2_res)
 
                     m4_res = None
@@ -1841,11 +1877,23 @@ if uploaded_file is not None:
                         except Exception as exc_m4:
                             m4_err = str(exc_m4)
 
+                    m5_fusion = run_module5_fusion(
+                        m2_manifest=m2_res,
+                        m3_manifest=m3_res,
+                        m4_manifest=m4_res,
+                        source_path=file_path,
+                        baseline_hashes=ingestion_custody,
+                        raw_metadata=metadata if isinstance(metadata, dict) else None,
+                        m4_error=m4_err,
+                    )
+
                     st.session_state["m2_cache_key"] = cache_key
                     st.session_state["m2_result"] = m2_res
                     st.session_state["m2_frame_record_paths"] = frame_record_paths
                     st.session_state["m3_result"] = m3_res
                     st.session_state["m4_result"] = m4_res
+                    st.session_state["m5_fusion"] = m5_fusion
+                    st.session_state["m5_package"] = None
                     st.session_state["m4_error"] = m4_err
                     st.session_state["m2_error"] = None
                 except Exception as exc:
@@ -1854,6 +1902,8 @@ if uploaded_file is not None:
                     st.session_state["m2_frame_record_paths"] = {}
                     st.session_state["m3_result"] = None
                     st.session_state["m4_result"] = None
+                    st.session_state["m5_fusion"] = None
+                    st.session_state["m5_package"] = None
                     st.session_state["m4_error"] = None
                     st.session_state["m2_error"] = str(exc)
 
@@ -2416,6 +2466,245 @@ if uploaded_file is not None:
                                         m4_res["artifacts_directory"]["manifest"],
                                     ],
                                 }
+                            )
+
+            # =================================================
+            # MODULE 5: MULTIMODAL DECISION FUSION & FORENSIC DOSSIER
+            # =================================================
+            m5_fusion = st.session_state.get("m5_fusion")
+            if m5_fusion is None:
+                m5_fusion = run_module5_fusion(
+                    m2_manifest=m2_res,
+                    m3_manifest=m3_res,
+                    m4_manifest=m4_res,
+                    source_path=file_path,
+                    baseline_hashes=ingestion_custody,
+                    raw_metadata=metadata if isinstance(metadata, dict) else None,
+                    m4_error=m4_err,
+                )
+                st.session_state["m5_fusion"] = m5_fusion
+
+            st.divider()
+            st.header("⚖️ Module 5: Multimodal Decision Fusion & Forensic Analysis Dossier")
+            st.caption(
+                "Decision-support synthesis combining two-point Chain-of-Custody integrity (ISO/IEC 27037), "
+                "sample reliability (Module 2), unwarped physical signals (Module 3), and specialist neural/acoustic "
+                "detectors (Module 4) into a structured report informed by SWGDE & ENFSI frameworks."
+            )
+
+            m5_out = m5_fusion["fusion_outcome"]
+            m5_custody = m5_fusion["chain_of_custody"]
+            m5_pillars = m5_fusion["pillars"]
+            p_vis = m5_pillars["visual_dl"]
+            p_aud = m5_pillars["audio_av"]
+            p_phy = m5_pillars["physical_signal"]
+
+            _render_suspicion_box(
+                title=m5_out["determination_title"],
+                severity=m5_out["banner_severity"],
+                score=None,
+                subtitle=(
+                    f"Observed Pattern: {m5_out['suspected_archetype']} | "
+                    f"Heuristic Triage Index: {float(m5_out['composite_risk_index']):.3f} / 1.000 (Uncalibrated)"
+                ),
+            )
+
+            f_k1, f_k2, f_k3, f_k4 = st.columns(4)
+            f_k1.metric(
+                "Chain-of-Custody (ISO 27037)",
+                "VERIFIED" if m5_custody.get("verified") else "CHECK ALERT",
+                delta="2-Point SHA-256 Match" if m5_custody.get("two_point_verified") else "Session Digest Match",
+                delta_color="normal" if m5_custody.get("verified") else "inverse",
+            )
+            if p_vis.get("applicable"):
+                f_k2.metric(
+                    "Visual Deep Learning Pillar",
+                    f"{float(p_vis['score']):.3f}",
+                    delta=p_vis.get("agreement_label", "Evaluated"),
+                    delta_color="off",
+                )
+            else:
+                f_k2.metric(
+                    "Visual Deep Learning Pillar",
+                    "N/A",
+                    delta=p_vis.get("agreement_label", "Not Evaluated"),
+                    delta_color="off",
+                )
+
+            if p_aud.get("applicable"):
+                f_k3.metric(
+                    "Audio & Lip-Sync Pillar",
+                    f"{float(p_aud['score']):.3f}",
+                    delta=f"{p_aud['segments_evaluated']} speech segment(s)",
+                    delta_color="off",
+                )
+            else:
+                f_k3.metric(
+                    "Audio & Lip-Sync Pillar",
+                    p_aud.get("na_badge") or "N/A",
+                    delta="Not Applicable",
+                    delta_color="off",
+                )
+
+            if p_phy.get("applicable"):
+                elev_cnt = len(p_phy.get("elevated_channels") or [])
+                f_k4.metric(
+                    "Physical Signal Pillar (Raw)",
+                    f"{float(p_phy['score']):.3f}",
+                    delta=f"{elev_cnt} elevated channel(s)" if elev_cnt else "All channels low",
+                    delta_color="off",
+                )
+            else:
+                f_k4.metric("Physical Signal Pillar", "N/A", delta="Unavailable", delta_color="off")
+
+            with st.container(border=True):
+                st.markdown("##### 🏛️ Proposed SWGDE Qualified Conclusion & ENFSI Proposition Assessment")
+                st.markdown(
+                    f"**Proposed Determination (`{m5_out['determination_code']}`):** {m5_out['swgde_qualified_conclusion']}"
+                )
+                st.caption(
+                    f"**ENFSI Propositions ($H_1$ vs. $H_2$):** {m5_out['enfsi_proposition_evaluation']}"
+                )
+
+            with st.expander("📖 Basis for Automated Assessment & Methodological Limitations (ISO/IEC 27042)", expanded=False):
+                st.markdown("**Cross-Modal Observations:**")
+                for b_item in m5_out.get("basis_for_opinion", []):
+                    st.markdown(f"- {b_item}")
+                st.markdown("**Methodological Limitations & Alternative Hypotheses:**")
+                for l_item in m5_out.get("limitations_and_alternatives", []):
+                    st.markdown(f"- {l_item}")
+
+            st.subheader("📄 Compile & Export Forensic Analysis Dossier")
+            with st.expander("📝 Optional Administrative Header (Examiner, Case Reference & Bench Notes)", expanded=False):
+                adm_c1, adm_c2 = st.columns(2)
+                with adm_c1:
+                    adm_examiner = st.text_input(
+                        "Examining Forensic Analyst (Leave blank if unassigned)",
+                        value="",
+                        placeholder="e.g., Nguyen Thanh Phong (Pending Peer Review)",
+                        key="m5_examiner_name",
+                    )
+                    adm_lab = st.text_input(
+                        "Laboratory / Academic Unit",
+                        value="Digital Media & Deepfake Forensics Laboratory",
+                        key="m5_lab_unit",
+                    )
+                with adm_c2:
+                    adm_ref = st.text_input(
+                        "External Case / Request Reference",
+                        value=m2_res["forensics_metadata"]["case_id"],
+                        key="m5_case_ref",
+                    )
+                    adm_req = st.text_input(
+                        "Requesting Party / Context",
+                        value="Forensic Authentication Review",
+                        key="m5_req_auth",
+                    )
+                adm_notes = st.text_area(
+                    "Examiner Bench Notes (Included in Section 1 of Report)",
+                    value="",
+                    placeholder="Optional contextual observations, provenance chain notes, or peer-review remarks...",
+                    height=68,
+                    key="m5_bench_notes",
+                )
+
+            lang_col, btn_col = st.columns([1.25, 2.75])
+            with lang_col:
+                sel_rep_lang = st.selectbox(
+                    "🌐 Report Language",
+                    options=[
+                        "Tiếng Việt (Dễ đọc)",
+                        "English (International Standard)",
+                    ],
+                    index=0,
+                    key="m5_report_lang",
+                )
+            with btn_col:
+                st.write("")
+                gen_clicked = st.button(
+                    "📑 Generate Forensic Analysis Report Package (PDF + HTML + JSON)",
+                    type="primary",
+                    use_container_width=True,
+                    key="m5_generate_btn",
+                )
+
+            if gen_clicked:
+                lang_code = "vi" if sel_rep_lang.startswith("Tiếng Việt") else "en"
+                with st.spinner("Re-verifying disk bitstream against ingestion hash baseline and rendering A4 PDF..."):
+                    fresh_fusion = run_module5_fusion(
+                        m2_manifest=m2_res,
+                        m3_manifest=m3_res,
+                        m4_manifest=m4_res,
+                        source_path=file_path,
+                        baseline_hashes=ingestion_custody,
+                        raw_metadata=metadata if isinstance(metadata, dict) else None,
+                        m4_error=m4_err,
+                    )
+                    st.session_state["m5_fusion"] = fresh_fusion
+                    pkg = generate_forensic_report_package(
+                        m2_manifest=m2_res,
+                        m3_manifest=m3_res,
+                        m4_manifest=m4_res,
+                        source_path=file_path,
+                        original_filename=uploaded_file.name,
+                        baseline_hashes=ingestion_custody,
+                        raw_metadata=metadata if isinstance(metadata, dict) else None,
+                        applied_settings=active_cfg,
+                        admin_metadata={
+                            "examiner_name": adm_examiner,
+                            "laboratory_unit": adm_lab,
+                            "case_reference": adm_ref,
+                            "requesting_authority": adm_req,
+                            "examiner_notes": adm_notes,
+                        },
+                        fusion_result=fresh_fusion,
+                        m4_error=m4_err,
+                        language=lang_code,
+                    )
+                    st.session_state["m5_package"] = pkg
+
+            m5_pkg = st.session_state.get("m5_package")
+            if m5_pkg:
+                exp_info = m5_pkg["export"]
+                st.success(
+                    f"✅ Dossier **`{exp_info['report_id']}`** (`{exp_info.get('language', 'EN')}`) compiled to "
+                    f"`{exp_info['output_dir']}` (PDF Engine: `{exp_info['pdf_engine']}`)."
+                )
+                dl_c1, dl_c2, dl_c3 = st.columns(3)
+                with dl_c1:
+                    if exp_info.get("pdf_available") and exp_info.get("pdf_path") and os.path.exists(exp_info["pdf_path"]):
+                        with open(exp_info["pdf_path"], "rb") as f_pdf:
+                            st.download_button(
+                                f"⬇️ Download PDF Report ({exp_info.get('language', 'EN')})",
+                                data=f_pdf.read(),
+                                file_name=Path(exp_info["pdf_path"]).name,
+                                mime="application/pdf",
+                                use_container_width=True,
+                                key="m5_dl_pdf",
+                            )
+                    else:
+                        st.warning(f"PDF unavailable ({exp_info.get('pdf_engine')}); use standalone HTML.")
+                with dl_c2:
+                    if exp_info.get("html_path") and os.path.exists(exp_info["html_path"]):
+                        with open(exp_info["html_path"], "rb") as f_html:
+                            st.download_button(
+                                f"⬇️ Download Standalone HTML ({exp_info.get('language', 'EN')})",
+                                data=f_html.read(),
+                                file_name=Path(exp_info["html_path"]).name,
+                                mime="text/html",
+                                use_container_width=True,
+                                key="m5_dl_html",
+                            )
+                with dl_c3:
+                    if exp_info.get("json_path") and os.path.exists(exp_info["json_path"]):
+                        with open(exp_info["json_path"], "rb") as f_json:
+                            st.download_button(
+                                "⬇️ Download Audit Manifest (.json)",
+                                data=f_json.read(),
+                                file_name=Path(exp_info["json_path"]).name,
+                                mime="application/json",
+                                use_container_width=True,
+                                key="m5_dl_json",
                             )
 else:
     st.info(

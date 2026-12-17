@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="{{ labels.html_lang }}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ labels.doc_title_prefix }} — {{ dossier.report_header.report_id }}</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 13mm 14mm 14mm 14mm;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 9.3pt;
+      line-height: 1.47;
+      color: #17202a;
+      background-color: #ffffff;
+    }
+    .page-shell {
+      max-width: 210mm;
+      margin: 0 auto;
+      padding: 4px 2px;
+    }
+    .top-banner {
+      background: linear-gradient(135deg, #0f1f38 0%, #1d3557 100%);
+      color: #ffffff;
+      padding: 14px 18px;
+      border-radius: 6px;
+      border-bottom: 4px solid #c9a227;
+      margin-bottom: 12px;
+    }
+    .top-banner-grid {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .lab-kicker {
+      font-size: 7.5pt;
+      text-transform: uppercase;
+      letter-spacing: 1.2px;
+      color: #e9c46a;
+      font-weight: 700;
+      margin-bottom: 3px;
+    }
+    .report-main-title {
+      font-size: 13.8pt;
+      font-weight: 800;
+      margin: 0 0 3px 0;
+      letter-spacing: 0.2px;
+    }
+    .report-subtitle {
+      font-size: 8.1pt;
+      color: #cbd5e1;
+      margin: 0;
+    }
+    .report-id-box {
+      text-align: right;
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 5px;
+      padding: 7px 11px;
+      min-width: 205px;
+    }
+    .report-id-label {
+      font-size: 7pt;
+      text-transform: uppercase;
+      letter-spacing: 0.9px;
+      color: #cbd5e1;
+    }
+    .report-id-val {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 9.2pt;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .report-ts {
+      font-size: 7.3pt;
+      color: #e2e8f0;
+      margin-top: 2px;
+    }
+
+    .verdict-card {
+      border-radius: 6px;
+      padding: 11px 14px;
+      margin-bottom: 13px;
+      border-left: 6px solid #475569;
+      background-color: #f8fafc;
+      border-top: 1px solid #e2e8f0;
+      border-right: 1px solid #e2e8f0;
+      border-bottom: 1px solid #e2e8f0;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .verdict-high {
+      border-left-color: #b91c1c;
+      background-color: #fef2f2;
+      border-color: #fecaca #fecaca #fecaca #b91c1c;
+    }
+    .verdict-medium {
+      border-left-color: #b45309;
+      background-color: #fffbeb;
+      border-color: #fde68a #fde68a #fde68a #b45309;
+    }
+    .verdict-low {
+      border-left-color: #15803d;
+      background-color: #f0fdf4;
+      border-color: #bbf7d0 #bbf7d0 #bbf7d0 #15803d;
+    }
+    .verdict-kicker {
+      font-size: 7.3pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: #475569;
+      margin-bottom: 2px;
+    }
+    .verdict-heading {
+      font-size: 10.9pt;
+      font-weight: 800;
+      margin: 0 0 5px 0;
+      color: #0f172a;
+    }
+    .verdict-body {
+      margin: 0 0 6px 0;
+      font-size: 8.85pt;
+      color: #1e293b;
+    }
+    .pillar-strip {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .pillar-chip {
+      flex: 1;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      padding: 6px 8px;
+    }
+    .pillar-chip-label {
+      font-size: 7pt;
+      text-transform: uppercase;
+      color: #64748b;
+      font-weight: 700;
+    }
+    .pillar-chip-val {
+      font-size: 9.6pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin-top: 1px;
+      font-family: Consolas, "Courier New", monospace;
+    }
+    .pillar-chip-sub {
+      font-size: 7.2pt;
+      color: #475569;
+    }
+
+    .section {
+      margin-bottom: 13px;
+    }
+    .section-title {
+      font-size: 9.8pt;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #0f1f38;
+      border-bottom: 1.8px solid #1d3557;
+      padding-bottom: 3px;
+      margin: 0 0 7px 0;
+      page-break-after: avoid;
+      break-after: avoid;
+    }
+    .sub-note {
+      font-size: 8.1pt;
+      color: #475569;
+      margin: 0 0 6px 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 7px;
+      font-size: 8.35pt;
+    }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 5px 7px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background-color: #f1f5f9;
+      color: #0f172a;
+      font-weight: 700;
+      font-size: 7.8pt;
+      text-transform: uppercase;
+      letter-spacing: 0.25px;
+    }
+    td.key-col {
+      width: 28%;
+      font-weight: 600;
+      background-color: #f8fafc;
+      color: #1e293b;
+    }
+    .mono {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 7.95pt;
+      word-break: break-all;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 3px;
+      font-size: 7.2pt;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .badge-high { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .badge-medium { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .badge-low { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .badge-na { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .badge-verified { background: #dcfce7; color: #14532d; border: 1px solid #4ade80; }
+
+    ul.forensic-list {
+      margin: 4px 0 6px 0;
+      padding-left: 17px;
+    }
+    ul.forensic-list li {
+      margin-bottom: 3.5px;
+      font-size: 8.55pt;
+    }
+
+    .prop-box {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      padding: 8px 10px;
+      margin-bottom: 7px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .prop-item {
+      font-size: 8.5pt;
+      margin: 2px 0;
+    }
+
+    .exhibit-card {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 9px 10px;
+      margin-bottom: 10px;
+      background-color: #fcfcfd;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .exhibit-header {
+      font-size: 8.75pt;
+      font-weight: 700;
+      color: #0f1f38;
+      margin-bottom: 6px;
+      border-bottom: 1px dashed #cbd5e1;
+      padding-bottom: 3px;
+    }
+    .exhibit-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .exhibit-panel {
+      flex: 1 1 46%;
+      max-width: 49%;
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      background: #ffffff;
+      padding: 5px;
+      text-align: center;
+    }
+    .exhibit-panel-wide {
+      flex: 1 1 100%;
+      max-width: 100%;
+    }
+    .exhibit-panel img {
+      max-width: 100%;
+      max-height: 175px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      border-radius: 3px;
+    }
+    .exhibit-panel-wide img {
+      max-height: 225px;
+    }
+    .panel-title {
+      font-size: 7.7pt;
+      font-weight: 700;
+      color: #1e293b;
+      margin-top: 3px;
+    }
+    .panel-caption {
+      font-size: 7.2pt;
+      color: #64748b;
+    }
+
+    .signoff-grid {
+      display: flex;
+      gap: 14px;
+      margin-top: 8px;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .signoff-box {
+      flex: 1;
+      border: 1px solid #94a3b8;
+      border-radius: 5px;
+      padding: 9px 11px;
+      background: #f8fafc;
+    }
+    .signoff-role {
+      font-size: 7.5pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #334155;
+      margin-bottom: 18px;
+    }
+    .signoff-line {
+      border-top: 1px solid #64748b;
+      padding-top: 3px;
+      font-size: 8pt;
+      color: #1e293b;
+    }
+    .footer-note {
+      margin-top: 10px;
+      padding-top: 6px;
+      border-top: 1px solid #cbd5e1;
+      font-size: 7.2pt;
+      color: #64748b;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    {% set outcome = dossier.evaluative_synthesis.outcome %}
+    {% set custody = dossier.evidence_item.chain_of_custody %}
+    {% set vis_p = dossier.module4_findings.visual_pillar %}
+    {% set aud_p = dossier.module4_findings.audio_pillar %}
+    {% set phy_p = dossier.module3_findings.pillar %}
+
+    <!-- HEADER BANNER -->
+    <div class="top-banner">
+      <div class="top-banner-grid">
+        <div>
+          <div class="lab-kicker">{{ dossier.report_header.laboratory_unit }}</div>
+          <h1 class="report-main-title">{{ labels.report_main_title }}</h1>
+          <p class="report-subtitle">{{ labels.report_subtitle }}</p>
+        </div>
+        <div class="report-id-box">
+          <div class="report-id-label">{{ labels.dossier_id_label }}</div>
+          <div class="report-id-val">{{ dossier.report_header.report_id }}</div>
+          <div class="report-ts">{{ dossier.report_header.generated_at_utc }}</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- EXECUTIVE DETERMINATION BANNER (NO UNCALIBRATED PERCENTAGE CLAIM) -->
+    <div class="verdict-card verdict-{{ outcome.banner_severity }}">
+      <div class="verdict-kicker">{{ labels.exec_kicker }}</div>
+      <div class="verdict-heading">{{ outcome.determination_title }}</div>
+      <p class="verdict-body">{{ outcome.swgde_qualified_conclusion }}</p>
+      <div class="pillar-strip">
+        <div class="pillar-chip">
+          <div class="pillar-chip-label">{{ labels.chip_triage_label }}</div>
+          <div class="pillar-chip-val">{{ "%.3f"|format(outcome.composite_risk_index) }} / 1.000</div>
+          <div class="pillar-chip-sub">{{ labels.chip_triage_sub }}</div>
+        </div>
+        <div class="pillar-chip">
+          <div class="pillar-chip-label">{{ labels.chip_visual_label }}</div>
+          <div class="pillar-chip-val">
+            {% if vis_p.applicable %}{{ "%.3f"|format(vis_p.score) }}{% else %}N/A{% endif %}
+          </div>
+          <div class="pillar-chip-sub">{{ vis_p.agreement_label }}</div>
+        </div>
+        <div class="pillar-chip">
+          <div class="pillar-chip-label">{{ labels.chip_audio_label }}</div>
+          <div class="pillar-chip-val">
+            {% if aud_p.applicable %}{{ "%.3f"|format(aud_p.score) }}{% else %}{{ aud_p.na_badge or "N/A" }}{% endif %}
+          </div>
+          <div class="pillar-chip-sub">
+            {% if aud_p.applicable %}{{ aud_p.segments_evaluated }} {{ labels.chip_audio_windows }}{% else %}{{ labels.chip_audio_excluded }}{% endif %}
+          </div>
+        </div>
+        <div class="pillar-chip">
+          <div class="pillar-chip-label">{{ labels.chip_physical_label }}</div>
+          <div class="pillar-chip-val">
+            {% if phy_p.applicable %}{{ "%.3f"|format(phy_p.score) }}{% else %}N/A{% endif %}
+          </div>
+          <div class="pillar-chip-sub">{{ labels.chip_physical_sub }}</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 1: ADMINISTRATIVE & SCOPE -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec1_title }}</h2>
+      <table>
+        <tr>
+          <td class="key-col">{{ labels.lbl_case_ref }}</td>
+          <td><strong>{{ dossier.report_header.case_reference }}</strong> ({{ labels.lbl_session_id }}: <span class="mono">{{ dossier.report_header.case_id }}</span>)</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_req_auth }}</td>
+          <td>{{ dossier.report_header.requesting_authority }}</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_examiner }}</td>
+          <td>{{ dossier.report_header.examiner_name }} — {{ dossier.report_header.laboratory_unit }}</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_timestamp }}</td>
+          <td>{{ dossier.report_header.generated_at_local }} ({{ dossier.report_header.generated_at_utc }})</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_scope }}</td>
+          <td>{{ dossier.report_header.examination_scope }}</td>
+        </tr>
+        {% if dossier.report_header.examiner_notes %}
+        <tr>
+          <td class="key-col">{{ labels.lbl_notes }}</td>
+          <td>{{ dossier.report_header.examiner_notes }}</td>
+        </tr>
+        {% endif %}
+      </table>
+    </div>
+
+    <!-- SECTION 2: CHAIN OF CUSTODY & CRYPTOGRAPHIC INTEGRITY -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec2_title }}</h2>
+      <table>
+        <tr>
+          <td class="key-col">{{ labels.lbl_filename }}</td>
+          <td><strong>{{ dossier.evidence_item.original_filename }}</strong> ({{ dossier.evidence_item.media_type }}{% if dossier.evidence_item.fps %}, {{ "%.2f"|format(dossier.evidence_item.fps) }} FPS{% endif %})</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_filesize }}</td>
+          <td>{{ dossier.evidence_item.file_size_display }}</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_ingest_md5 }}</td>
+          <td class="mono">{{ custody.baseline_md5 or "N/A" }}</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_ingest_sha }}</td>
+          <td class="mono">{{ custody.baseline_sha256 or "N/A" }}</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_reverify_sha }}</td>
+          <td class="mono">{{ custody.current_sha256 or "N/A" }}</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_integrity_status }}</td>
+          <td>
+            <span class="badge {% if custody.verified %}badge-verified{% else %}badge-medium{% endif %}">
+              {{ custody.status_label }}
+            </span>
+            <div style="font-size:7.6pt; color:#475569; margin-top:3px;">
+              {{ labels.lbl_ingested_at }}: <span class="mono">{{ custody.ingested_at_utc or "N/A" }}</span> &bull;
+              {{ labels.lbl_reverified_at }}: <span class="mono">{{ custody.checked_at_utc }}</span>
+            </div>
+          </td>
+        </tr>
+      </table>
+    </div>
+
+    <!-- SECTION 3: CONTAINER & EXIF PROVENANCE -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec3_title }}</h2>
+      {% set meta = dossier.evidence_item.metadata_provenance %}
+      <ul class="forensic-list">
+        {% for flag in meta.provenance_flags %}
+        <li>{{ flag }}</li>
+        {% endfor %}
+      </ul>
+      {% if meta.selected_attributes %}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:26%;">{{ labels.th_tag }}</th>
+            <th>{{ labels.th_val }}</th>
+            <th style="width:26%;">{{ labels.th_tag }}</th>
+            <th>{{ labels.th_val }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% set items = meta.selected_attributes.items()|list %}
+          {% for i in range(0, items|length, 2) %}
+          <tr>
+            <td class="key-col">{{ items[i][0] }}</td>
+            <td class="mono">{{ items[i][1] }}</td>
+            {% if i + 1 < items|length %}
+            <td class="key-col">{{ items[i + 1][0] }}</td>
+            <td class="mono">{{ items[i + 1][1] }}</td>
+            {% else %}
+            <td class="key-col">—</td>
+            <td>—</td>
+            {% endif %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+
+    <!-- SECTION 4: METHODOLOGY, LOCKED PARAMETERS & SAMPLE QUALITY -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec4_title }}</h2>
+      {% set env = dossier.methodology_and_environment %}
+      {% set sq = env.sample_quality %}
+      <table>
+        <tr>
+          <td class="key-col">{{ labels.lbl_workstation }}</td>
+          <td>{{ env.runtime_environment.os_platform }} | Python {{ env.runtime_environment.python_version }} | PyTorch {{ env.runtime_environment.pytorch_version }} ({{ env.runtime_environment.compute_device }})</td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_locked_cfg }}</td>
+          <td>
+            Detector: <strong>{{ env.locked_parameters.face_detector_backend }}</strong> (conf &ge; {{ env.locked_parameters.confidence_threshold }}) |
+            ROI: {{ env.locked_parameters.display_roi_resolution }} |
+            {{ env.locked_parameters.border_padding_mode }} |
+            Burst: {{ env.locked_parameters.temporal_burst_window }}
+          </td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_sample_rel }}</td>
+          <td>
+            Keyframes: <strong>{{ sq.frames_analyzed }}</strong> (Blank Skipped: {{ sq.discarded_blank_frames }}) |
+            Faces Verified: <strong>{{ sq.total_faces_extracted }}</strong> |
+            Edge-Clipped / Extreme-Pose ROIs: <strong>{{ sq.unreliable_face_instances }}</strong> (Peak Pad: {{ "%.1f"|format(sq.max_padded_ratio * 100) }}%)
+          </td>
+        </tr>
+        <tr>
+          <td class="key-col">{{ labels.lbl_tool_val }}</td>
+          <td>{{ env.decommissioned_baselines_notice }}</td>
+        </tr>
+      </table>
+    </div>
+
+    <!-- SECTION 5: PHYSICAL & SIGNAL-LEVEL OBSERVATIONS -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec5_title }}</h2>
+      <p class="sub-note">{{ labels.sec5_sub }}</p>
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.th_phy_name }}</th>
+            <th style="width:13%;">{{ labels.th_status }}</th>
+            <th style="width:12%;">{{ labels.th_mean }}</th>
+            <th style="width:12%;">{{ labels.th_topk }}</th>
+            <th style="width:12%;">{{ labels.th_peak }}</th>
+            <th style="width:14%;">{{ labels.th_tier }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for ch in phy_p.channels %}
+          <tr>
+            <td><strong>{{ ch.name }}</strong></td>
+            <td>{% if ch.applicable %}{{ labels.txt_evaluated }}{% else %}{{ labels.txt_not_applicable }}{% endif %}</td>
+            <td class="mono">{% if ch.applicable %}{{ "%.4f"|format(ch.mean_score) }}{% else %}—{% endif %}</td>
+            <td class="mono">{% if ch.applicable %}{{ "%.4f"|format(ch.topk_score) }}{% else %}—{% endif %}</td>
+            <td class="mono">{% if ch.applicable %}{{ "%.4f"|format(ch.max_score) }}{% else %}—{% endif %}</td>
+            <td>
+              {% if ch.applicable %}
+              <span class="badge badge-{{ ch.severity }}">{{ ch.severity }}</span>
+              {% else %}
+              <span class="badge badge-na">N/A</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- SECTION 6: DEEP LEARNING SPECIALIST & AUDIO ANTI-SPOOFING OBSERVATIONS -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec6_title }}</h2>
+      {% if dossier.module4_findings.m4_error %}
+      <p class="sub-note" style="color:#991b1b;"><strong>Runtime Error:</strong> {{ dossier.module4_findings.m4_error }}</p>
+      {% elif not dossier.module4_findings.enabled %}
+      <p class="sub-note"><strong>Note:</strong> {{ labels.sec6_disabled }}</p>
+      {% else %}
+      <p class="sub-note">
+        {{ labels.sec6_sub_prefix }}: <strong>{{ env.runtime_environment.module4_execution_mode }}</strong>. {{ labels.sec6_sub_note }}
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>{{ labels.th_det }}</th>
+            <th>{{ labels.th_paradigm }}</th>
+            <th style="width:11%;">{{ labels.th_mean }}</th>
+            <th style="width:11%;">{{ labels.th_topk }}</th>
+            <th style="width:11%;">{{ labels.th_peak }}</th>
+            <th style="width:14%;">{{ labels.th_status }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in dossier.module4_findings.specialist_rows %}
+          <tr>
+            <td>
+              <strong>{{ row.display_name }}</strong><br/>
+              <span style="font-size:7.2pt; color:#64748b;">Weights: {{ row.weights_name }}</span>
+            </td>
+            <td>
+              {{ row.paradigm }}<br/>
+              <span class="mono" style="font-size:7.3pt; color:#475569;">ROI: {{ row.roi_spec }}</span>
+            </td>
+            <td class="mono">{% if row.applicable %}{{ "%.4f"|format(row.mean_score) }}{% else %}—{% endif %}</td>
+            <td class="mono">{% if row.applicable %}{{ "%.4f"|format(row.topk_score) }}{% else %}—{% endif %}</td>
+            <td class="mono">{% if row.applicable %}{{ "%.4f"|format(row.max_score) }}{% else %}—{% endif %}</td>
+            <td>
+              {% if row.applicable %}
+              <span class="badge badge-{{ row.suspicion_level|lower }}">{{ row.suspicion_level }}</span>
+              {% else %}
+              <span class="badge badge-na">{{ row.na_badge or "N/A" }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+
+      {% if dossier.frame_audit_matrix %}
+      <table>
+        <thead>
+          <tr>
+            <th style="width:10%;">{{ labels.th_frame }}</th>
+            <th>{{ labels.th_keyframe }}</th>
+            <th style="width:9%;">{{ labels.th_faces }}</th>
+            <th style="width:14%;">{{ labels.th_m3 }}</th>
+            <th style="width:16%;">{{ labels.th_m4 }}</th>
+            <th style="width:16%;">{{ labels.th_priority }}</th>
+            <th style="width:12%;">{{ labels.th_tier }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for fr in dossier.frame_audit_matrix %}
+          <tr>
+            <td class="mono">#{{ fr.frame_index }}</td>
+            <td class="mono">{{ fr.frame_name }}</td>
+            <td>{{ fr.faces_detected }}</td>
+            <td class="mono">{{ "%.4f"|format(fr.module3_score) }}</td>
+            <td class="mono">{% if fr.module4_score is not none %}{{ "%.4f"|format(fr.module4_score) }}{% else %}N/A{% endif %}</td>
+            <td class="mono"><strong>{{ "%.4f"|format(fr.combined_rank_score) }}</strong></td>
+            <td><span class="badge badge-{{ fr.severity }}">{{ fr.severity }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% endif %}
+    </div>
+
+    <!-- SECTION 7: VISUAL FORENSIC EXHIBITS -->
+    {% if dossier.visual_exhibits %}
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec7_title }}</h2>
+      {% for ex in dossier.visual_exhibits %}
+      <div class="exhibit-card">
+        <div class="exhibit-header">{{ ex.exhibit_id }} — {{ ex.heading }}</div>
+        <div class="exhibit-grid">
+          {% for panel in ex.panels %}
+          <div class="exhibit-panel {% if ex.wide %}exhibit-panel-wide{% endif %}">
+            <img src="{{ panel.data_uri }}" alt="{{ panel.title }}" />
+            <div class="panel-title">{{ panel.title }}</div>
+            <div class="panel-caption">{{ panel.caption }}</div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- SECTION 8: EVALUATIVE INTERPRETATION, PROPOSITIONS & LIMITATIONS -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec8_title }}</h2>
+      <div class="prop-box">
+        <div class="prop-item"><strong>{{ labels.lbl_props_header }}</strong></div>
+        <div class="prop-item">&bull; {{ dossier.evaluative_synthesis.propositions.H1 }}</div>
+        <div class="prop-item">&bull; {{ dossier.evaluative_synthesis.propositions.H2 }}</div>
+        <div class="prop-item" style="margin-top:5px; border-top:1px solid #e2e8f0; padding-top:4px;">
+          <strong>{{ labels.lbl_eval_weight }}</strong> {{ outcome.enfsi_proposition_evaluation }}
+        </div>
+      </div>
+
+      <p class="sub-note" style="margin-bottom:2px;"><strong>{{ labels.lbl_basis_header }}</strong></p>
+      <ul class="forensic-list">
+        {% for item in outcome.basis_for_opinion %}
+        <li>{{ item }}</li>
+        {% endfor %}
+      </ul>
+
+      <p class="sub-note" style="margin-bottom:2px;"><strong>{{ labels.lbl_limits_header }}</strong></p>
+      <ul class="forensic-list">
+        {% for lim in outcome.limitations_and_alternatives %}
+        <li>{{ lim }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+
+    <!-- SECTION 9: PROPOSED CONCLUSION & HUMAN EXAMINER SIGN-OFF -->
+    <div class="section">
+      <h2 class="section-title">{{ labels.sec9_title }}</h2>
+      <div class="prop-box" style="background:#ffffff; border-width:1.5px;">
+        <div style="font-size:8.1pt; font-weight:700; text-transform:uppercase; color:#1d3557;">
+          {{ labels.lbl_proposed_op }} ({{ outcome.determination_code }} — {{ outcome.suspected_archetype }}):
+        </div>
+        <p style="margin:4px 0 0 0; font-size:9pt; color:#0f172a;">
+          {{ outcome.swgde_qualified_conclusion }}
+        </p>
+      </div>
+
+      <div class="signoff-grid">
+        <div class="signoff-box">
+          <div class="signoff-role">{{ labels.sign_examiner_role }}</div>
+          <div class="signoff-line">
+            <strong>{{ dossier.report_header.examiner_name }}</strong><br/>
+            Date: {{ dossier.report_header.generated_at_utc }}
+          </div>
+        </div>
+        <div class="signoff-box">
+          <div class="signoff-role">{{ labels.sign_reviewer_role }}</div>
+          <div class="signoff-line">
+            {{ labels.sign_reviewer_line1 }}<br/>
+            {{ labels.sign_reviewer_line2 }}
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-note">
+        {{ dossier.report_header.toolkit_version }} &bull; ID: {{ dossier.report_header.report_id }} &bull;
+        {{ labels.footer_audit_dir }}: <span class="mono">{{ dossier.audit_manifests.case_root }}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
